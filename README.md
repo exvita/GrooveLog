@@ -1,4 +1,4 @@
-<img width="590" height="1278" alt="IMG_6558" src="https://github.com/user-attachments/assets/f70d4ded-0783-4d0c-8fc0-c8aceb6376dd" /><img width="590" height="1278" alt="IMG_6560" src="https://github.com/user-attachments/assets/ba56171c-7ec6-4228-8022-ffc77ff94a0b" /># -----------------------GrooveLog-----------------------
+# -----------------------GrooveLog-----------------------
 # -------------黑胶唱片收藏档案与聆听记录本-------------
 
 GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First）PWA Web 应用**。无需账号注册或云端数据库，所有藏品、压缩封面、聆听日志、艺人档案与曲目歌单均直接保存在浏览器的 **IndexedDB** 中；支持手机端拍照识碟、多视图藏品架浏览、艺人全碟 / 合辑系列收集进度表，以及网友各自填写 API Key 的多人共享模式。
@@ -7,14 +7,17 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 ---
 
 ## 手机端截图
-<img width="590" height="1278" alt="IMG_6555" src="https://github.com/user-attachments/assets/816ef394-9e3f-4e01-b3c2-7d7d787e99ab" />
-<img width="590" height="1278" alt="IMG_6556" src="https://github.com/user-attachments/assets/b3a1193c-c653-476b-b771-3d4242e33c20" />
-<img width="590" height="1278" alt="IMG_6557" src="https://github.com/user-attachments/assets/a326f8b3-ca00-418c-8e64-00f4017d2d1f" />
-<img width="590" height="1278" alt="IMG_6558" src="https://github.com/user-attachments/assets/806debfe-fa7f-45fb-ba45-bd6266bcbc91" />
-<img width="590" height="1278" alt="IMG_6559" src="https://github.com/user-attachments/assets/32fc8bcf-11c1-433c-9602-c8ee15dabb79" />
-<img width="590" height="1278" alt="IMG_6560" src="https://github.com/user-attachments/assets/bcc5296e-b882-49cc-a2b0-3ca6df3e044c" />
-<img width="590" height="1278" alt="IMG_6561" src="https://github.com/user-attachments/assets/90494153-ba68-43ec-a8c4-8b5ff9fe36e7" />
-
+<p>
+<img width="240" alt="IMG_6555" src="https://github.com/user-attachments/assets/816ef394-9e3f-4e01-b3c2-7d7d787e99ab" />
+<img width="240" alt="IMG_6556" src="https://github.com/user-attachments/assets/b3a1193c-c653-476b-b771-3d4242e33c20" />
+<img width="240" alt="IMG_6557" src="https://github.com/user-attachments/assets/a326f8b3-ca00-418c-8e64-00f4017d2d1f" />
+</p>
+<p>
+<img width="240" alt="IMG_6558" src="https://github.com/user-attachments/assets/806debfe-fa7f-45fb-ba45-bd6266bcbc91" />
+<img width="240" alt="IMG_6559" src="https://github.com/user-attachments/assets/32fc8bcf-11c1-433c-9602-c8ee15dabb79" />
+<img width="240" alt="IMG_6560" src="https://github.com/user-attachments/assets/bcc5296e-b882-49cc-a2b0-3ca6df3e044c" />
+<img width="240" alt="IMG_6561" src="https://github.com/user-attachments/assets/90494153-ba68-43ec-a8c4-8b5ff9fe36e7" />
+</p>
 
 ---
 

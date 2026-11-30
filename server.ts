@@ -13,8 +13,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL_ID = "gemini-4-hydrogen";
+const MODEL_ID = "gemini-3.5-flash-lite";
 const FALLBACK_MODEL_ID = "gemini-3.1-flash-lite";
+const RECOMMEND_MODEL_ID = "gemini-4-hydrogen";
 
 function getRequestApiKey(req?: Request): string {
   const headerKey = req?.header("x-gemini-api-key")?.trim();
@@ -1785,7 +1786,7 @@ async function startServer() {
       ].join("\n");
 
       const response = await generateContentWithRetry(ai, {
-        model: MODEL_ID,
+        model: RECOMMEND_MODEL_ID,
         contents: promptText,
         config: {
           systemInstruction:

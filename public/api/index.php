@@ -19,8 +19,9 @@ if (file_exists(__DIR__ . '/config.php')) {
     require_once __DIR__ . '/config.php';
 }
 
-define('PRIMARY_MODEL_ID', 'gemini-4-hydrogen');
+define('PRIMARY_MODEL_ID', 'gemini-3.5-flash-lite');
 define('FALLBACK_MODEL_ID', 'gemini-3.1-flash-lite');
+define('RECOMMEND_MODEL_ID', 'gemini-4-hydrogen');
 
 function sendJson($data, int $status = 200): void {
     http_response_code($status);
@@ -1385,7 +1386,7 @@ try {
             implode("\n", $summaryLines),
         ]);
 
-        $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+        $aiRes = callGeminiWithRetry($apiKey, RECOMMEND_MODEL_ID, [
             'systemInstruction' => [
                 'parts' => [['text' => '你是黑胶唱片选碟顾问。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT 或 markdown 代码块。']]
             ],

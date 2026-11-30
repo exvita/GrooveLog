@@ -1,0 +1,136 @@
+export interface CompressedImageResult {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+}
+
+/**
+ * Compresses a browser image File or Blob via Canvas so mobile photos
+ * stay fast for vision recognition and lightweight for IndexedDB storage.
+ */
+export async function compressImageFile(
+  file: Blob,
+  maxDimension = 960,
+  quality = 0.82
+): Promise<CompressedImageResult> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(objectUrl);
+    const { width, height } = calculateFitDimensions(img.width, img.height, maxDimension);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("无法创建图像压缩画布。");
+    }
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const mimeType = "image/jpeg";
+    const dataUrl = canvas.toDataURL(mimeType, quality);
+    const base64 = dataUrl.split(",")[1] || "";
+
+    return { dataUrl, base64, mimeType };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function compressVideoFrame(
+  video: HTMLVideoElement,
+  maxDimension = 960,
+  quality = 0.84
+): CompressedImageResult {
+  const vw = video.videoWidth || 1280;
+  const vh = video.videoHeight || 720;
+
+  // Crop centered square from camera frame for crisp vinyl sleeve framing
+  const side = Math.min(vw, vh);
+  const sx = Math.floor((vw - side) / 2);
+  const sy = Math.floor((vh - side) / 2);
+  const targetSize = Math.min(side, maxDimension);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("无法捕获相机画面。");
+  }
+
+  ctx.drawImage(video, sx, sy, side, side, 0, 0, targetSize, targetSize);
+
+  const mimeType = "image/jpeg";
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const base64 = dataUrl.split(",")[1] || "";
+
+  return { dataUrl, base64, mimeType };
+}
+
+/**
+ * Crops and resizes a user-captured photo to a square 800x800 WebP data URL
+ * for lightweight local fallback storage when no exact official scan is found.
+ */
+export async function convertDataUrlToSquareWebp(
+  srcDataUrl: string,
+  targetSize = 800,
+  quality = 0.84
+): Promise<string> {
+  if (!srcDataUrl) return "";
+  const img = await loadImage(srcDataUrl);
+  const sw = img.naturalWidth || img.width || targetSize;
+  const sh = img.naturalHeight || img.height || targetSize;
+  const side = Math.min(sw, sh);
+  const sx = Math.floor((sw - side) / 2);
+  const sy = Math.floor((sh - side) / 2);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetSize;
+  canvas.height = targetSize;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return srcDataUrl;
+  }
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetSize, targetSize);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSize, targetSize);
+
+  const webpUrl = canvas.toDataURL("image/webp", quality);
+  if (webpUrl.startsWith("data:image/webp")) {
+    return webpUrl;
+  }
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("图片读取失败，请尝试其他图片格式。"));
+    img.src = src;
+  });
+}
+
+function calculateFitDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  maxDimension: number
+): { width: number; height: number } {
+  if (srcWidth <= maxDimension && srcHeight <= maxDimension) {
+    return { width: srcWidth, height: srcHeight };
+  }
+  if (srcWidth >= srcHeight) {
+    const ratio = maxDimension / srcWidth;
+    return { width: maxDimension, height: Math.round(srcHeight * ratio) };
+  }
+  const ratio = maxDimension / srcHeight;
+  return { width: Math.round(srcWidth * ratio), height: maxDimension };
+}

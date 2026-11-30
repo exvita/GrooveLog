@@ -1,0 +1,21 @@
+Options -Indexes
+RewriteEngine On
+
+# Protect PHP config files from direct HTTP access
+<FilesMatch "^config(\.example)?\.php$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+# Route all /api/* requests to PHP proxy router
+RewriteRule ^api(/.*)?$ api/index.php [L,QSA]
+
+# SPA fallback for client-side navigation
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.html [L]

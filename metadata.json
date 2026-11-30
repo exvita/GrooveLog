@@ -1,0 +1,6 @@
+{
+  "name": "GrooveLog",
+  "description": "免登录本地存储的黑胶藏品管理应用，支持手机拍照识别专辑封面归档、聆听次数记录、艺术家生平与全碟收录Checklist，以及基于聆听偏好的AI专辑推荐。",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

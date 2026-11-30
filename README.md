@@ -10,14 +10,14 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 ## 手机端截图
 <p>
-<img width="250" alt="IMG_6555" src="https://github.com/user-attachments/assets/816ef394-9e3f-4e01-b3c2-7d7d787e99ab" />
-<img width="250" alt="IMG_6556" src="https://github.com/user-attachments/assets/b3a1193c-c653-476b-b771-3d4242e33c20" />
-<img width="250" alt="IMG_6557" src="https://github.com/user-attachments/assets/a326f8b3-ca00-418c-8e64-00f4017d2d1f" />
+<img width="270" alt="IMG_6555" src="https://github.com/user-attachments/assets/816ef394-9e3f-4e01-b3c2-7d7d787e99ab" />
+<img width="270" alt="IMG_6556" src="https://github.com/user-attachments/assets/b3a1193c-c653-476b-b771-3d4242e33c20" />
+<img width="270" alt="IMG_6557" src="https://github.com/user-attachments/assets/a326f8b3-ca00-418c-8e64-00f4017d2d1f" />
 </p>
 <p>
-<img width="250" alt="IMG_6558" src="https://github.com/user-attachments/assets/806debfe-fa7f-45fb-ba45-bd6266bcbc91" />
-<img width="250" alt="IMG_6560" src="https://github.com/user-attachments/assets/bcc5296e-b882-49cc-a2b0-3ca6df3e044c" />
-<img width="250" alt="IMG_6561" src="https://github.com/user-attachments/assets/90494153-ba68-43ec-a8c4-8b5ff9fe36e7" />
+<img width="270" alt="IMG_6558" src="https://github.com/user-attachments/assets/806debfe-fa7f-45fb-ba45-bd6266bcbc91" />
+<img width="270" alt="IMG_6560" src="https://github.com/user-attachments/assets/bcc5296e-b882-49cc-a2b0-3ca6df3e044c" />
+<img width="270" alt="IMG_6561" src="https://github.com/user-attachments/assets/90494153-ba68-43ec-a8c4-8b5ff9fe36e7" />
 </p>
 
 ---

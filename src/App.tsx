@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiSettingsModal } from "./components/ApiSettingsModal";
 import { ArtistProfileView } from "./components/ArtistProfileView";
 import { BackupModal } from "./components/BackupModal";
@@ -7,6 +7,7 @@ import { OfflineBanner } from "./components/PWAInstallButton";
 import { RecommendationsView } from "./components/RecommendationsView";
 import { isSeriesProfileValid } from "./components/SeriesCatalogView";
 import type { SeriesTarget } from "./components/SeriesCatalogView";
+import { SettingsView } from "./components/SettingsView";
 import { StatsView } from "./components/StatsView";
 import { TopBarAndNav } from "./components/TopBarAndNav";
 import { VinylDetailDrawer } from "./components/VinylDetailDrawer";
@@ -83,6 +84,7 @@ export default function App() {
     useState<CachedRecommendationBundle | null>(null);
 
   const [isCaptureOpen, setIsCaptureOpen] = useState(false);
+  const [pendingCaptureFile, setPendingCaptureFile] = useState<File | null>(null);
   const [capturePrefill, setCapturePrefill] = useState<{
     title?: string;
     artist?: string;
@@ -96,6 +98,11 @@ export default function App() {
   const [hasCustomApi, setHasCustomApi] = useState(() => hasCustomApiConfig());
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const vinylsRef = useRef<VinylRecord[]>([]);
+
+  useEffect(() => {
+    vinylsRef.current = vinyls;
+  }, [vinyls]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -114,6 +121,7 @@ export default function App() {
       getCachedRecommendations(),
       getHiddenArchiveKeys(),
     ]);
+    vinylsRef.current = v;
     setVinyls(v);
     setLogs(l);
     setArtists(a);
@@ -283,7 +291,8 @@ export default function App() {
       createdAt: Date.now(),
     };
     await saveVinyl(newRecord);
-    const updatedVinyls = [newRecord, ...vinyls];
+    const updatedVinyls = [newRecord, ...vinylsRef.current];
+    vinylsRef.current = updatedVinyls;
     setVinyls(updatedVinyls);
 
     // Auto-remove matching item from wishlist if the user just acquired it
@@ -338,34 +347,71 @@ export default function App() {
 
   async function handleSpinVinyl(vinyl: VinylRecord, note?: string) {
     const now = Date.now();
+    const latest = vinylsRef.current.find((v) => v.id === vinyl.id) || vinyl;
     const log: ListeningLog = {
       id: createId("log"),
-      vinylId: vinyl.id,
+      vinylId: latest.id,
       playedAt: now,
       note,
     };
     const updated: VinylRecord = {
-      ...vinyl,
-      playCount: (vinyl.playCount || 0) + 1,
+      ...latest,
+      playCount: (latest.playCount || 0) + 1,
       lastPlayedAt: now,
     };
 
-    setVinyls((prev) => prev.map((v) => (v.id === vinyl.id ? updated : v)));
+    vinylsRef.current = vinylsRef.current.map((v) =>
+      v.id === latest.id ? updated : v
+    );
+    setVinyls(vinylsRef.current);
     setLogs((prev) => [log, ...prev]);
 
     await Promise.all([saveVinyl(updated), addListeningLog(log)]);
-    showToast(`已记录聆听《${vinyl.title}》（累计 ${updated.playCount} 次）`);
+    showToast(`已记录聆听《${latest.title}》（累计 ${updated.playCount} 次）`);
+  }
+
+  async function handlePatchVinyl(
+    vinylId: string,
+    patch: Partial<VinylRecord>,
+    silent = false
+  ) {
+    const latest = vinylsRef.current.find((v) => v.id === vinylId);
+    if (!latest) return;
+    const merged: VinylRecord = {
+      ...latest,
+      ...patch,
+    };
+    vinylsRef.current = vinylsRef.current.map((v) =>
+      v.id === vinylId ? merged : v
+    );
+    setVinyls(vinylsRef.current);
+    await saveVinyl(merged);
+    if (!silent) {
+      showToast("唱片档案已更新");
+    }
   }
 
   async function handleUpdateVinyl(updated: VinylRecord) {
-    await saveVinyl(updated);
-    setVinyls((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+    const latest = vinylsRef.current.find((v) => v.id === updated.id);
+    const merged: VinylRecord = latest
+      ? {
+          ...updated,
+          playCount: latest.playCount,
+          lastPlayedAt: latest.lastPlayedAt,
+        }
+      : updated;
+    vinylsRef.current = vinylsRef.current.map((v) =>
+      v.id === merged.id ? merged : v
+    );
+    setVinyls(vinylsRef.current);
+    await saveVinyl(merged);
     showToast("唱片档案已更新");
   }
 
   async function handleDeleteVinyl(vinylId: string) {
     await deleteVinylAndLogs(vinylId);
-    setVinyls((prev) => prev.filter((v) => v.id !== vinylId));
+    vinylsRef.current = vinylsRef.current.filter((v) => v.id !== vinylId);
+    setVinyls(vinylsRef.current);
     setLogs((prev) => prev.filter((l) => l.vinylId !== vinylId));
     setSelectedVinylId(null);
     showToast("已从唱片架移除");
@@ -374,11 +420,14 @@ export default function App() {
   async function handleDeleteLog(logId: string, vinylId: string) {
     await deleteListeningLog(logId);
     setLogs((prev) => prev.filter((l) => l.id !== logId));
-    const target = vinyls.find((v) => v.id === vinylId);
+    const target = vinylsRef.current.find((v) => v.id === vinylId);
     if (target && target.playCount > 0) {
       const updated = { ...target, playCount: target.playCount - 1 };
+      vinylsRef.current = vinylsRef.current.map((v) =>
+        v.id === vinylId ? updated : v
+      );
+      setVinyls(vinylsRef.current);
       await saveVinyl(updated);
-      setVinyls((prev) => prev.map((v) => (v.id === vinylId ? updated : v)));
     }
   }
 
@@ -609,7 +658,14 @@ export default function App() {
     isCompilation?: boolean;
     seriesName?: string;
   }) {
+    setPendingCaptureFile(null);
     setCapturePrefill(prefill || null);
+    setIsCaptureOpen(true);
+  }
+
+  function handleDirectCameraFile(file: File) {
+    setCapturePrefill(null);
+    setPendingCaptureFile(file);
     setIsCaptureOpen(true);
   }
 
@@ -624,7 +680,8 @@ export default function App() {
             setSelectedSeriesTarget(null);
           }
         }}
-        onOpenCapture={() => handleOpenCapture()}
+        onOpenAlbumCapture={() => handleOpenCapture()}
+        onDirectCameraFile={handleDirectCameraFile}
       />
       <OfflineBanner />
 
@@ -643,11 +700,10 @@ export default function App() {
                 onDeleteVinyl={handleDeleteVinyl}
                 onSelectArtist={handleNavigateToArtist}
                 onSelectSeries={handleNavigateToSeries}
-                onOpenCapture={() => handleOpenCapture()}
+                onOpenAlbumCapture={() => handleOpenCapture()}
+                onDirectCameraFile={handleDirectCameraFile}
                 onLoadSampleCollection={() => void handleLoadSampleCollection()}
-                onOpenBackup={() => setIsBackupOpen(true)}
-                onOpenApiSettings={() => setIsApiSettingsOpen(true)}
-                hasCustomApi={hasCustomApi}
+                onOpenSettings={() => setActiveTab("settings")}
               />
             )}
 
@@ -702,6 +758,17 @@ export default function App() {
                 onOpenCaptureForAlbum={(album) => handleOpenCapture(album)}
               />
             )}
+
+            {activeTab === "settings" && (
+              <SettingsView
+                vinylCount={vinyls.length}
+                logsCount={logs.length}
+                archivesCount={artists.length + seriesList.length}
+                hasCustomApi={hasCustomApi}
+                onOpenApiSettings={() => setIsApiSettingsOpen(true)}
+                onOpenBackup={() => setIsBackupOpen(true)}
+              />
+            )}
           </>
         )}
       </main>
@@ -710,9 +777,12 @@ export default function App() {
         isOpen={isCaptureOpen}
         onClose={() => {
           setIsCaptureOpen(false);
+          setPendingCaptureFile(null);
           setCapturePrefill(null);
         }}
         onSaveVinyl={handleSaveNewVinyl}
+        initialFile={pendingCaptureFile}
+        onConsumeInitialFile={() => setPendingCaptureFile(null)}
         prefillAlbum={capturePrefill}
       />
 
@@ -722,6 +792,7 @@ export default function App() {
         onClose={() => setSelectedVinylId(null)}
         onSpinVinyl={handleSpinVinyl}
         onUpdateVinyl={handleUpdateVinyl}
+        onPatchVinyl={handlePatchVinyl}
         onDeleteVinyl={handleDeleteVinyl}
         onDeleteLog={handleDeleteLog}
         onOpenArtistProfile={handleNavigateToArtist}

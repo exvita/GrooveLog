@@ -29,6 +29,7 @@ import type {
 import { CoverImage } from "./CoverImage";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
+import { StarRating } from "./StarRating";
 
 interface VinylDetailDrawerProps {
   vinyl: VinylRecord | null;
@@ -36,6 +37,11 @@ interface VinylDetailDrawerProps {
   onClose: () => void;
   onSpinVinyl: (vinyl: VinylRecord, note?: string) => Promise<void>;
   onUpdateVinyl: (updated: VinylRecord) => Promise<void>;
+  onPatchVinyl: (
+    vinylId: string,
+    patch: Partial<VinylRecord>,
+    silent?: boolean
+  ) => Promise<void>;
   onDeleteVinyl: (vinylId: string) => Promise<void>;
   onDeleteLog: (logId: string, vinylId: string) => Promise<void>;
   onOpenArtistProfile: (artistName: string) => void;
@@ -73,6 +79,7 @@ export function VinylDetailDrawer({
   onClose,
   onSpinVinyl,
   onUpdateVinyl,
+  onPatchVinyl,
   onDeleteVinyl,
   onDeleteLog,
   onOpenArtistProfile,
@@ -96,6 +103,7 @@ export function VinylDetailDrawer({
   const [editLabel, setEditLabel] = useState("");
   const [editFormat, setEditFormat] = useState("");
   const [editNotes, setEditNotes] = useState("");
+  const [editRating, setEditRating] = useState<number | undefined>(undefined);
   const [editIsCompilation, setEditIsCompilation] = useState(false);
   const [editSeriesName, setEditSeriesName] = useState("");
   const [editCoverImage, setEditCoverImage] = useState("");
@@ -119,6 +127,7 @@ export function VinylDetailDrawer({
     setEditLabel(vinyl.label);
     setEditFormat(vinyl.format);
     setEditNotes(vinyl.notes || "");
+    setEditRating(vinyl.rating);
     setEditIsCompilation(isCompilationVinyl(vinyl));
     setEditSeriesName(vinyl.seriesName || "");
     setEditCoverImage(vinyl.coverImage || "");
@@ -126,7 +135,7 @@ export function VinylDetailDrawer({
     setEditQqUrl(vinyl.musicLinks?.qqMusic || "");
     setEditAppleUrl(vinyl.musicLinks?.appleMusic || "");
     setEditTracklistText(formatTracklistText(vinyl.tracklist));
-  }, [vinyl]);
+  }, [vinyl?.id]);
 
   // Automatically fetch & locally cache streaming links + tracklist if missing for this disc
   useEffect(() => {
@@ -181,11 +190,14 @@ export function VinylDetailDrawer({
           ? payload.tracklist
           : target.tracklist || [];
 
-      await onUpdateVinyl({
-        ...target,
-        musicLinks: nextLinks,
-        tracklist: nextTracklist.length > 0 ? nextTracklist : undefined,
-      });
+      await onPatchVinyl(
+        target.id,
+        {
+          musicLinks: nextLinks,
+          tracklist: nextTracklist.length > 0 ? nextTracklist : undefined,
+        },
+        silent
+      );
 
       if (!silent) {
         setEnrichFeedback(
@@ -209,6 +221,12 @@ export function VinylDetailDrawer({
     if (!vinyl) return;
     await onSpinVinyl(vinyl, spinNote.trim() || undefined);
     setSpinNote("");
+  }
+
+  async function handleRatingChange(nextRating: number | undefined) {
+    if (!vinyl) return;
+    setEditRating(nextRating);
+    await onPatchVinyl(vinyl.id, { rating: nextRating }, true);
   }
 
   async function handleSaveEdit(e: FormEvent) {
@@ -236,6 +254,7 @@ export function VinylDetailDrawer({
       label: editLabel.trim(),
       format: editFormat.trim(),
       notes: editNotes.trim(),
+      rating: editRating,
       coverImage: editCoverImage,
       musicLinks: hasAnyLink ? nextMusicLinks : undefined,
       tracklist: parsedTracklist.length > 0 ? parsedTracklist : undefined,
@@ -293,10 +312,11 @@ export function VinylDetailDrawer({
           `已匹配高清官方封面${payload.source ? `（${payload.source}）` : ""}，点击底部「保存修改」生效`
         );
       } else {
-        await onUpdateVinyl({
-          ...vinyl,
-          coverImage: payload.coverImage,
-        });
+        await onPatchVinyl(
+          vinyl.id,
+          { coverImage: payload.coverImage },
+          true
+        );
         setCoverFeedback(
           `已替换为同版高清官方封面${payload.source ? `（${payload.source}）` : ""}`
         );
@@ -327,10 +347,7 @@ export function VinylDetailDrawer({
         setEditCoverImage(webpCover);
         setCoverFeedback("已载入新主图（800×800 WebP），点击「保存修改」即可生效");
       } else {
-        await onUpdateVinyl({
-          ...vinyl,
-          coverImage: webpCover,
-        });
+        await onPatchVinyl(vinyl.id, { coverImage: webpCover }, true);
         setCoverFeedback("已保存为 800×800 WebP 本地封面");
       }
     } catch (err) {
@@ -526,6 +543,16 @@ export function VinylDetailDrawer({
                   placeholder="可选：记一句本次听感（如：周六雨夜单品手冲咖啡）"
                   className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs text-[#111318] focus:outline-none focus:border-[#2557D6]"
                 />
+
+                <div className="pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-medium text-[#5B6270]">唱片评分</span>
+                  <StarRating
+                    value={vinyl.rating}
+                    onChange={(next) => void handleRatingChange(next)}
+                    size="sm"
+                    showText
+                  />
+                </div>
               </div>
 
               {/* Streaming Platform Links (NetEase, QQ Music, Apple Music) */}
@@ -787,6 +814,11 @@ export function VinylDetailDrawer({
                     <p className="text-[11px] text-[#2557D6] leading-relaxed">{coverFeedback}</p>
                   )}
                 </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-xs font-medium text-[#111318]">我的评分</span>
+                <StarRating value={editRating} onChange={setEditRating} size="sm" showText />
               </div>
 
               <div>

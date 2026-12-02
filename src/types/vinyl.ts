@@ -1,4 +1,4 @@
-export type NavTab = "shelf" | "artists" | "stats" | "discover";
+export type NavTab = "shelf" | "artists" | "stats" | "discover" | "settings";
 
 export interface TrackItem {
   disc?: number;
@@ -30,6 +30,7 @@ export interface VinylRecord {
   lastPlayedAt: number | null;
   createdAt: number;
   notes: string;
+  rating?: number;
   isCompilation?: boolean;
   seriesName?: string;
 }

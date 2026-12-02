@@ -1,24 +1,23 @@
 import {
   AlertCircle,
-  Camera,
   Check,
   Edit3,
   ImagePlus,
   Loader2,
   RotateCcw,
+  RotateCw,
   Sparkles,
-  Video,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import {
-  compressImageFile,
-  compressVideoFrame,
-  convertDataUrlToSquareWebp,
-} from "../lib/imageUtils";
 import { apiFetch } from "../lib/apiClient";
 import { isVariousArtists } from "../lib/db";
+import {
+  compressImageFile,
+  convertDataUrlToSquareWebp,
+  rotateImageDataUrl,
+} from "../lib/imageUtils";
 import type {
   IdentifiedAlbum,
   MusicPlatformLinks,
@@ -26,11 +25,14 @@ import type {
   VinylRecord,
 } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
+import { StarRating } from "./StarRating";
 
 interface CaptureDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveVinyl: (record: Omit<VinylRecord, "id" | "createdAt">) => Promise<void>;
+  initialFile?: File | null;
+  onConsumeInitialFile?: () => void;
   prefillAlbum?: {
     title?: string;
     artist?: string;
@@ -41,7 +43,13 @@ interface CaptureDrawerProps {
   } | null;
 }
 
-type CaptureStep = "choose" | "camera" | "identifying" | "review";
+type CaptureStep = "choose" | "rotate" | "identifying" | "review";
+
+interface ImageCandidate {
+  dataUrl: string;
+  base64: string;
+  mimeType: string;
+}
 
 const COMMON_GENRES = [
   "Jazz",
@@ -67,9 +75,14 @@ export function CaptureDrawer({
   isOpen,
   onClose,
   onSaveVinyl,
+  initialFile,
+  onConsumeInitialFile,
   prefillAlbum,
 }: CaptureDrawerProps) {
   const [step, setStep] = useState<CaptureStep>("choose");
+  const [rotateCandidate, setRotateCandidate] = useState<ImageCandidate | null>(null);
+  const [isRotating, setIsRotating] = useState(false);
+
   // Ephemeral preview only while AI is scanning; discarded when official cover matches
   const [identifyingPreviewUrl, setIdentifyingPreviewUrl] = useState("");
   const [officialCoverImage, setOfficialCoverImage] = useState("");
@@ -89,6 +102,7 @@ export function CaptureDrawer({
   const [genre, setGenre] = useState("Jazz");
   const [label, setLabel] = useState("");
   const [format, setFormat] = useState(COMMON_FORMATS[0]);
+  const [rating, setRating] = useState<number | undefined>(undefined);
   const [moodTagsText, setMoodTagsText] = useState("");
   const [keyTracksText, setKeyTracksText] = useState("");
   const [tracklist, setTracklist] = useState<TrackItem[]>([]);
@@ -97,22 +111,21 @@ export function CaptureDrawer({
   const [isCompilation, setIsCompilation] = useState(false);
   const [seriesName, setSeriesName] = useState("");
 
-  const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const pendingScanRef = useRef<{ dataUrl: string; base64: string; mimeType: string } | null>(null);
+  const pendingScanRef = useRef<ImageCandidate | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
-      stopCameraStream();
       pendingScanRef.current = null;
+      setRotateCandidate(null);
       setIdentifyingPreviewUrl("");
       setUserWebpCover("");
       return;
     }
-    setStep("choose");
+
     pendingScanRef.current = null;
+    setRotateCandidate(null);
+    setIsRotating(false);
     setIdentifyingPreviewUrl("");
     setOfficialCoverImage("");
     setOfficialCoverSource("");
@@ -128,6 +141,7 @@ export function CaptureDrawer({
     setGenre(prefillAlbum?.genre || "Jazz");
     setLabel("");
     setFormat(COMMON_FORMATS[0]);
+    setRating(undefined);
     setMoodTagsText("");
     setKeyTracksText("");
     setTracklist([]);
@@ -140,54 +154,36 @@ export function CaptureDrawer({
     );
     setIsCompilation(prefillComp);
     setSeriesName(prefillAlbum?.seriesName || "");
-  }, [isOpen, prefillAlbum]);
+
+    if (initialFile) {
+      const fileToProcess = initialFile;
+      onConsumeInitialFile?.();
+      void loadCandidateFile(fileToProcess);
+    } else {
+      setStep("choose");
+    }
+  }, [isOpen, prefillAlbum, initialFile]);
 
   useEffect(() => {
     return () => {
-      stopCameraStream();
       pendingScanRef.current = null;
     };
   }, []);
 
-  function stopCameraStream() {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-  }
-
-  async function startLiveCamera() {
+  async function loadCandidateFile(file: File) {
     setIdentifyError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setIdentifyError("当前浏览器不支持实时取景，请使用「直接拍照」或「从相册上传」。");
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 1280 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setStep("camera");
-      requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-      });
-    } catch {
-      setIdentifyError("未能获取摄像头权限，请改用「直接拍照」或「从相册上传」。");
-    }
-  }
-
-  async function handleSnapVideoFrame() {
-    if (!videoRef.current) return;
-    try {
-      const compressed = compressVideoFrame(videoRef.current);
-      stopCameraStream();
-      await runVisionIdentify(compressed.dataUrl, compressed.base64, compressed.mimeType);
+      const compressed = await compressImageFile(file);
+      const candidate: ImageCandidate = {
+        dataUrl: compressed.dataUrl,
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+      };
+      pendingScanRef.current = candidate;
+      setRotateCandidate(candidate);
+      setStep("rotate");
     } catch (err) {
-      stopCameraStream();
-      setIdentifyError(err instanceof Error ? err.message : "取景截图失败，请重试。");
+      setIdentifyError(err instanceof Error ? err.message : "图片处理失败，请更换一张照片。");
       setStep("choose");
     }
   }
@@ -196,13 +192,26 @@ export function CaptureDrawer({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    await loadCandidateFile(file);
+  }
 
+  async function handleRotateCandidate(delta: 90 | -90) {
+    if (!rotateCandidate || isRotating) return;
+    setIsRotating(true);
     setIdentifyError(null);
     try {
-      const compressed = await compressImageFile(file);
-      await runVisionIdentify(compressed.dataUrl, compressed.base64, compressed.mimeType);
+      const rotated = await rotateImageDataUrl(rotateCandidate.dataUrl, delta);
+      const next: ImageCandidate = {
+        dataUrl: rotated.dataUrl,
+        base64: rotated.base64,
+        mimeType: rotated.mimeType,
+      };
+      pendingScanRef.current = next;
+      setRotateCandidate(next);
     } catch (err) {
-      setIdentifyError(err instanceof Error ? err.message : "图片处理失败，请更换一张照片。");
+      setIdentifyError(err instanceof Error ? err.message : "图片旋转失败，请重试。");
+    } finally {
+      setIsRotating(false);
     }
   }
 
@@ -384,8 +393,8 @@ export function CaptureDrawer({
   }
 
   function enterManualMode() {
-    stopCameraStream();
     pendingScanRef.current = null;
+    setRotateCandidate(null);
     setIdentifyingPreviewUrl("");
     setOfficialCoverImage("");
     setOfficialCoverSource("");
@@ -411,7 +420,8 @@ export function CaptureDrawer({
         .map((t) => t.trim())
         .filter(Boolean);
 
-      const finalIsCompilation = isCompilation || Boolean(seriesName.trim()) || isVariousArtists(effectiveArtist);
+      const finalIsCompilation =
+        isCompilation || Boolean(seriesName.trim()) || isVariousArtists(effectiveArtist);
 
       await onSaveVinyl({
         title: title.trim(),
@@ -427,15 +437,16 @@ export function CaptureDrawer({
           musicLinks.appleMusic || musicLinks.netease || musicLinks.qqMusic
             ? musicLinks
             : undefined,
-        // Use verified HD official cover first; otherwise fallback to 800x800 WebP user photo
         coverImage: officialCoverImage || userWebpCover,
         playCount: 0,
         lastPlayedAt: null,
         notes: notes.trim(),
+        rating,
         isCompilation: finalIsCompilation,
         seriesName: seriesName.trim() || undefined,
       });
       pendingScanRef.current = null;
+      setRotateCandidate(null);
       setUserWebpCover("");
       onClose();
     } finally {
@@ -460,8 +471,8 @@ export function CaptureDrawer({
         <div className="px-5 py-4 border-b border-[#E2E5EA] flex items-center justify-between gap-4 shrink-0">
           <div>
             <h2 className="font-display text-lg font-semibold text-[#111318]">
-              {step === "choose" && "拍照或传图识别黑胶"}
-              {step === "camera" && "实时取景拍摄封面"}
+              {step === "choose" && "从相册上传或手动添加"}
+              {step === "rotate" && "调整照片方向后开始识别"}
               {step === "identifying" && "正在识别专辑封面"}
               {step === "review" && "确认专辑档案并入库"}
             </h2>
@@ -473,10 +484,7 @@ export function CaptureDrawer({
           </div>
           <button
             type="button"
-            onClick={() => {
-              stopCameraStream();
-              onClose();
-            }}
+            onClick={onClose}
             aria-label="关闭窗口"
             className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[#5B6270] hover:text-[#111318] hover:bg-[#F6F7F8] transition-colors cursor-pointer"
           >
@@ -484,15 +492,7 @@ export function CaptureDrawer({
           </button>
         </div>
 
-        {/* Hidden Native Camera & Gallery Inputs */}
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          onChange={handleFileSelected}
-          className="hidden"
-        />
+        {/* Hidden Gallery / File Input (no capture attribute so it preserves Photo Library & Choose File) */}
         <input
           ref={galleryInputRef}
           type="file"
@@ -513,52 +513,24 @@ export function CaptureDrawer({
           {step === "choose" && (
             <div className="space-y-3">
               <p className="text-sm text-[#5B6270] leading-relaxed mb-4">
-                拍照或上传后将自动识别专辑并匹配同版高清官方封面（不保存原图）；若无同版官方原图，则自动保存为 800×800 WebP 封面。
+                选择相册照片或图片文件后，可先检查并旋转摆正封面，再自动识别专辑并匹配同版高清官方封面；若无同版官方原图，则自动保存为 800×800 WebP 封面。
               </p>
 
               <button
                 type="button"
-                onClick={() => cameraInputRef.current?.click()}
-                className="w-full min-h-[56px] px-4 py-3.5 rounded-xl bg-[#2557D6] hover:bg-[#1D46B3] text-white flex items-center justify-between gap-3 transition-colors cursor-pointer active:scale-[0.99]"
+                onClick={() => galleryInputRef.current?.click()}
+                className="w-full min-h-[58px] px-4 py-3.5 rounded-xl bg-[#2557D6] hover:bg-[#1D46B3] text-white flex items-center justify-between gap-3 transition-colors cursor-pointer active:scale-[0.99]"
               >
                 <span className="flex items-center gap-3 text-left">
-                  <Camera className="w-5 h-5 shrink-0" />
+                  <ImagePlus className="w-5 h-5 shrink-0" />
                   <span>
-                    <span className="block text-sm font-semibold">直接拍照识别</span>
+                    <span className="block text-sm font-semibold">从相册上传图片</span>
                     <span className="block text-xs text-white/80">
-                      调起手机系统相机拍摄黑胶封面
+                      从照片图库或本地文件中选取已拍好的唱片封面
                     </span>
                   </span>
                 </span>
-                <span className="text-xs font-medium opacity-90">推荐</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => galleryInputRef.current?.click()}
-                className="w-full min-h-[56px] px-4 py-3.5 rounded-xl bg-[#F6F7F8] hover:bg-[#EBEDF0] border border-[#E2E5EA] text-[#111318] flex items-center gap-3 text-left transition-colors cursor-pointer"
-              >
-                <ImagePlus className="w-5 h-5 text-[#2557D6] shrink-0" />
-                <span>
-                  <span className="block text-sm font-semibold">从相册上传图片</span>
-                  <span className="block text-xs text-[#5B6270]">
-                    选择已拍好的黑胶封面或唱片照片
-                  </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={startLiveCamera}
-                className="w-full min-h-[56px] px-4 py-3.5 rounded-xl bg-[#F6F7F8] hover:bg-[#EBEDF0] border border-[#E2E5EA] text-[#111318] flex items-center gap-3 text-left transition-colors cursor-pointer"
-              >
-                <Video className="w-5 h-5 text-[#5B6270] shrink-0" />
-                <span>
-                  <span className="block text-sm font-semibold">网页端实时取景框拍摄</span>
-                  <span className="block text-xs text-[#5B6270]">
-                    方形取景裁剪，适合桌面摄像头或连续扫碟
-                  </span>
-                </span>
+                <span className="text-xs font-medium opacity-90">选图</span>
               </button>
 
               <div className="pt-3 border-t border-[#E2E5EA] flex justify-end">
@@ -574,42 +546,71 @@ export function CaptureDrawer({
             </div>
           )}
 
-          {step === "camera" && (
-            <div className="space-y-4">
-              <div className="relative aspect-square max-w-sm mx-auto rounded-2xl overflow-hidden bg-black border border-[#E2E5EA]">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover"
-                />
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-6 border border-white/50 rounded-lg"
+          {step === "rotate" && rotateCandidate && (
+            <div className="space-y-5 flex flex-col items-center">
+              <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-2xl overflow-hidden border border-[#E2E5EA] bg-[#F6F7F8] flex items-center justify-center">
+                <img
+                  src={rotateCandidate.dataUrl}
+                  alt="黑胶封面方向校对预览"
+                  className="w-full h-full object-contain"
                 />
               </div>
-              <p className="text-xs text-center text-[#5B6270]">
-                请将黑胶封套尽量放正于方框内并保证光线充足
-              </p>
-              <div className="flex items-center justify-center gap-3">
+
+              <div className="flex items-center justify-center gap-2.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => {
-                    stopCameraStream();
-                    setStep("choose");
-                  }}
-                  className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] text-sm font-medium text-[#111318] hover:bg-[#F6F7F8] cursor-pointer"
+                  disabled={isRotating}
+                  onClick={() => void handleRotateCandidate(-90)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  返回
+                  <RotateCcw className="w-4 h-4" />
+                  <span>向左转 90°</span>
                 </button>
+
                 <button
                   type="button"
-                  onClick={handleSnapVideoFrame}
-                  className="min-h-[44px] px-6 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                  disabled={isRotating}
+                  onClick={() => void handleRotateCandidate(90)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Camera className="w-4 h-4" />
-                  <span>拍摄并识别</span>
+                  <RotateCw className="w-4 h-4" />
+                  <span>向右转 90°</span>
+                </button>
+              </div>
+
+              <div className="w-full pt-3 border-t border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>换一张</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={enterManualMode}
+                    className="min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] cursor-pointer"
+                  >
+                    手动录入
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isRotating}
+                  onClick={() =>
+                    void runVisionIdentify(
+                      rotateCandidate.dataUrl,
+                      rotateCandidate.base64,
+                      rotateCandidate.mimeType
+                    )
+                  }
+                  className="min-h-[44px] px-5 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>开始识图</span>
                 </button>
               </div>
             </div>
@@ -703,13 +704,14 @@ export function CaptureDrawer({
                         onClick={() => {
                           const pending = pendingScanRef.current;
                           if (pending) {
-                            void runVisionIdentify(pending.dataUrl, pending.base64, pending.mimeType);
+                            setRotateCandidate(pending);
+                            setStep("rotate");
                           }
                         }}
                         className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] text-xs font-medium text-[#111318] hover:bg-[#F6F7F8] inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>重试识图</span>
+                        <RotateCw className="w-3.5 h-3.5" />
+                        <span>旋转 / 重扫</span>
                       </button>
                     )}
 
@@ -725,7 +727,12 @@ export function CaptureDrawer({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2">
+              <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-xs font-medium text-[#111318]">我的评分（可选）</span>
+                <StarRating value={rating} onChange={setRating} size="sm" showText />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
                 <div>
                   <label className="block text-xs font-medium text-[#5B6270] mb-1">
                     专辑名称 *
@@ -886,12 +893,13 @@ export function CaptureDrawer({
               type="button"
               onClick={() => {
                 pendingScanRef.current = null;
+                setRotateCandidate(null);
                 setIdentifyingPreviewUrl("");
                 setStep("choose");
               }}
               className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] text-sm font-medium text-[#111318] hover:bg-[#F6F7F8] cursor-pointer"
             >
-              重新拍照
+              重新选图
             </button>
             <button
               type="submit"

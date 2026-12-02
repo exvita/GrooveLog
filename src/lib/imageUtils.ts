@@ -110,6 +110,40 @@ export async function convertDataUrlToSquareWebp(
   return canvas.toDataURL("image/jpeg", quality);
 }
 
+/**
+ * Rotates an image data URL by multiples of 90 degrees (-90 or 90)
+ * and re-encodes as JPEG for cover recognition and WebP conversion.
+ */
+export async function rotateImageDataUrl(
+  srcDataUrl: string,
+  deltaDegrees: 90 | -90,
+  quality = 0.86
+): Promise<CompressedImageResult> {
+  const img = await loadImage(srcDataUrl);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = h;
+  canvas.height = w;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("无法创建图像旋转画布。");
+  }
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((deltaDegrees * Math.PI) / 180);
+  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+
+  const mimeType = "image/jpeg";
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const base64 = dataUrl.split(",")[1] || "";
+  return { dataUrl, base64, mimeType };
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();

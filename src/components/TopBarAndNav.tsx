@@ -1,10 +1,13 @@
-import { BarChart3, Camera, Disc3, Sparkles, Users } from "lucide-react";
+import { BarChart3, Camera, Disc3, ImagePlus, Settings, Sparkles, Users } from "lucide-react";
+import { useRef } from "react";
+import type { ChangeEvent } from "react";
 import type { NavTab } from "../types/vinyl";
 
 interface TopBarAndNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  onOpenCapture: () => void;
+  onOpenAlbumCapture: () => void;
+  onDirectCameraFile: (file: File) => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; desktopLabel: string; mobileLabel: string; icon: typeof Disc3 }> = [
@@ -12,14 +15,39 @@ const NAV_ITEMS: Array<{ id: NavTab; desktopLabel: string; mobileLabel: string; 
   { id: "artists", desktopLabel: "艺人·系列", mobileLabel: "艺人/系列", icon: Users },
   { id: "stats", desktopLabel: "听歌统计", mobileLabel: "统计", icon: BarChart3 },
   { id: "discover", desktopLabel: "猜你喜欢", mobileLabel: "推荐", icon: Sparkles },
+  { id: "settings", desktopLabel: "设置", mobileLabel: "设置", icon: Settings },
 ];
 
-export function TopBarAndNav({ activeTab, onSelectTab, onOpenCapture }: TopBarAndNavProps) {
+export function TopBarAndNav({
+  activeTab,
+  onSelectTab,
+  onOpenAlbumCapture,
+  onDirectCameraFile,
+}: TopBarAndNavProps) {
+  const directCameraInputRef = useRef<HTMLInputElement>(null);
+
+  function handleCameraFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) {
+      onDirectCameraFile(file);
+    }
+  }
+
   return (
     <>
-      {/* Desktop Top Bar (3-zone contract: Wordmark — 4 Nav Links — 1 Primary CTA) */}
+      <input
+        ref={directCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleCameraFileChange}
+        className="hidden"
+      />
+
+      {/* Desktop Top Bar */}
       <header className="hidden md:block sticky top-0 z-30 bg-[#F6F7F8]/92 backdrop-blur-md border-b border-[#E2E5EA]">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => onSelectTab("shelf")}
@@ -28,7 +56,7 @@ export function TopBarAndNav({ activeTab, onSelectTab, onOpenCapture }: TopBarAn
             GrooveLog
           </button>
 
-          <nav aria-label="主导航" className="flex items-center gap-7">
+          <nav aria-label="主导航" className="flex items-center gap-6">
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
               return (
@@ -54,10 +82,19 @@ export function TopBarAndNav({ activeTab, onSelectTab, onOpenCapture }: TopBarAn
             })}
           </nav>
 
-          <div className="shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenCapture}
+              onClick={onOpenAlbumCapture}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318] text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4 text-[#5B6270] shrink-0" />
+              <span>相册 / 手动</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => directCameraInputRef.current?.click()}
               className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer active:scale-[0.98]"
             >
               <Camera className="w-4 h-4 shrink-0" />
@@ -68,7 +105,7 @@ export function TopBarAndNav({ activeTab, onSelectTab, onOpenCapture }: TopBarAn
       </header>
 
       {/* Mobile Compact Top Header (52px) */}
-      <header className="md:hidden sticky top-0 z-30 h-[52px] bg-[#F6F7F8]/92 backdrop-blur-md border-b border-[#E2E5EA] px-4 flex items-center justify-between gap-4">
+      <header className="md:hidden sticky top-0 z-30 h-[52px] bg-[#F6F7F8]/92 backdrop-blur-md border-b border-[#E2E5EA] px-4 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => onSelectTab("shelf")}
@@ -77,22 +114,34 @@ export function TopBarAndNav({ activeTab, onSelectTab, onOpenCapture }: TopBarAn
           GrooveLog
         </button>
 
-        <button
-          type="button"
-          onClick={onOpenCapture}
-          className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-lg bg-[#2557D6] active:bg-[#1D46B3] text-white text-xs font-medium whitespace-nowrap shrink-0 transition-transform active:scale-[0.98]"
-        >
-          <Camera className="w-4 h-4 shrink-0" />
-          <span>拍照加碟</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenAlbumCapture}
+            aria-label="从相册上传或手动添加"
+            className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white active:bg-[#EBEDF0] text-[#111318] text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-[#5B6270] shrink-0" />
+            <span>相册</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => directCameraInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] active:bg-[#1D46B3] text-white text-xs font-medium whitespace-nowrap shrink-0 transition-transform active:scale-[0.98]"
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0" />
+            <span>拍照加碟</span>
+          </button>
+        </div>
       </header>
 
-      {/* Mobile Fixed Bottom Tab Bar (64px) — combined sticky height < 15% of viewport */}
+      {/* Mobile Fixed Bottom Tab Bar (5 tabs: Shelf / Artists / Stats / Discover / Settings) */}
       <nav
         aria-label="移动端底部导航"
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E2E5EA] pb-safe"
       >
-        <div className="grid grid-cols-4 h-16 items-center">
+        <div className="grid grid-cols-5 h-16 items-center">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;

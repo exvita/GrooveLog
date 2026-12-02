@@ -4,24 +4,26 @@ import {
   ChevronRight,
   Columns2,
   Columns3,
-  Database,
   Disc3,
-  KeyRound,
+  Grid2x2,
+  ImagePlus,
   Layers,
   LayoutList,
   Play,
-  Rows3,
   Search,
+  Settings,
+  Square,
   Trash2,
   User,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
 import { EMPTY_SLEEVE_IMAGE } from "../lib/sampleData";
 import type { VinylRecord } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
-import { PWAInstallButton } from "./PWAInstallButton";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
+import { StarRating } from "./StarRating";
 
 interface VinylShelfViewProps {
   vinyls: VinylRecord[];
@@ -30,15 +32,14 @@ interface VinylShelfViewProps {
   onDeleteVinyl: (vinylId: string) => Promise<void>;
   onSelectArtist: (artistName: string) => void;
   onSelectSeries: (target: SeriesTarget) => void;
-  onOpenCapture: () => void;
+  onOpenAlbumCapture: () => void;
+  onDirectCameraFile: (file: File) => void;
   onLoadSampleCollection: () => void;
-  onOpenBackup: () => void;
-  onOpenApiSettings: () => void;
-  hasCustomApi: boolean;
+  onOpenSettings: () => void;
 }
 
-type SortMode = "recent" | "most_played" | "last_played" | "year_asc";
-type ShelfLayout = "waterfall" | "list" | "grid2" | "grid3";
+type SortMode = "recent" | "most_played" | "last_played" | "rating_desc" | "year_asc";
+type ShelfLayout = "single" | "grid2" | "grid3" | "grid4" | "list";
 type PageSizeOption = 20 | 50 | 100 | 0; // 0 = 全部
 
 const LAYOUT_STORAGE_KEY = "groovelog_shelf_layout";
@@ -47,13 +48,20 @@ const PAGE_SIZE_STORAGE_KEY = "groovelog_shelf_page_size";
 function readInitialLayout(): ShelfLayout {
   try {
     const saved = localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (saved === "waterfall" || saved === "list" || saved === "grid2" || saved === "grid3") {
+    if (saved === "waterfall") return "single";
+    if (
+      saved === "single" ||
+      saved === "grid2" ||
+      saved === "grid3" ||
+      saved === "grid4" ||
+      saved === "list"
+    ) {
       return saved;
     }
   } catch {
     // Ignore storage errors
   }
-  return "waterfall";
+  return "single";
 }
 
 function readInitialPageSize(): PageSizeOption {
@@ -75,11 +83,10 @@ export function VinylShelfView({
   onDeleteVinyl,
   onSelectArtist,
   onSelectSeries,
-  onOpenCapture,
+  onOpenAlbumCapture,
+  onDirectCameraFile,
   onLoadSampleCollection,
-  onOpenBackup,
-  onOpenApiSettings,
-  hasCustomApi,
+  onOpenSettings,
 }: VinylShelfViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGenre, setSelectedGenre] = useState("全部");
@@ -89,6 +96,7 @@ export function VinylShelfView({
   const [currentPage, setCurrentPage] = useState(1);
   const [spinningId, setSpinningId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const emptyCameraInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     try {
@@ -140,6 +148,13 @@ export function VinylShelfView({
       case "last_played":
         return [...list].sort(
           (a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.createdAt - a.createdAt
+        );
+      case "rating_desc":
+        return [...list].sort(
+          (a, b) =>
+            (b.rating || 0) - (a.rating || 0) ||
+            b.playCount - a.playCount ||
+            b.createdAt - a.createdAt
         );
       case "year_asc":
         return [...list].sort((a, b) => (a.year || "9999").localeCompare(b.year || "9999"));
@@ -193,6 +208,12 @@ export function VinylShelfView({
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function handleEmptyCameraChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) onDirectCameraFile(file);
+  }
+
   function renderArtistOrSeriesLink(vinyl: VinylRecord, compact = false) {
     if (isCompilationVinyl(vinyl)) {
       return (
@@ -206,8 +227,8 @@ export function VinylShelfView({
               vinylId: vinyl.id,
             })
           }
-          className={`mt-0.5 inline-flex items-center gap-1 text-[#2557D6] hover:text-[#1D46B3] transition-colors cursor-pointer text-left max-w-full ${
-            compact ? "text-[11px]" : "text-sm mt-1"
+          className={`inline-flex items-center gap-1 text-[#2557D6] hover:text-[#1D46B3] transition-colors cursor-pointer text-left max-w-full ${
+            compact ? "text-[11px] h-5 leading-5" : "text-sm mt-1"
           }`}
         >
           <Layers className={compact ? "w-3 h-3 shrink-0" : "w-3.5 h-3.5 shrink-0"} />
@@ -228,8 +249,8 @@ export function VinylShelfView({
       <button
         type="button"
         onClick={() => onSelectArtist(vinyl.artist)}
-        className={`mt-0.5 inline-flex items-center gap-1 text-[#5B6270] hover:text-[#2557D6] transition-colors cursor-pointer text-left max-w-full ${
-          compact ? "text-[11px]" : "text-sm mt-1"
+        className={`inline-flex items-center gap-1 text-[#5B6270] hover:text-[#2557D6] transition-colors cursor-pointer text-left max-w-full ${
+          compact ? "text-[11px] h-5 leading-5" : "text-sm mt-1"
         }`}
       >
         <User className={compact ? "w-3 h-3 shrink-0" : "w-3.5 h-3.5 shrink-0"} />
@@ -241,6 +262,14 @@ export function VinylShelfView({
   if (vinyls.length === 0) {
     return (
       <section className="max-w-5xl mx-auto px-4 md:px-6 py-8 md:py-14">
+        <input
+          ref={emptyCameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handleEmptyCameraChange}
+          className="hidden"
+        />
         <div className="bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
           <div className="lg:col-span-6 p-6 md:p-10 flex flex-col justify-center">
             <h1 className="font-display text-2xl md:text-4xl font-bold text-[#111318] tracking-tight leading-tight">
@@ -252,11 +281,19 @@ export function VinylShelfView({
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={onOpenCapture}
+                onClick={() => emptyCameraInputRef.current?.click()}
                 className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
               >
                 <Camera className="w-4 h-4" />
                 <span>拍照添加第一张唱片</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenAlbumCapture}
+                className="min-h-[44px] px-4 py-2.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318] text-sm font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4 text-[#5B6270]" />
+                <span>从相册 / 手动录入</span>
               </button>
               <button
                 type="button"
@@ -267,24 +304,12 @@ export function VinylShelfView({
               </button>
               <button
                 type="button"
-                onClick={onOpenBackup}
-                className="min-h-[44px] px-3 py-2 text-sm font-medium text-[#5B6270] hover:text-[#111318] cursor-pointer"
+                onClick={onOpenSettings}
+                className="min-h-[44px] px-3 py-2 text-sm font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
               >
-                导入已有备份
+                <Settings className="w-4 h-4" />
+                <span>前往设置（API / 备份）</span>
               </button>
-              <button
-                type="button"
-                onClick={onOpenApiSettings}
-                className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-sm font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  hasCustomApi
-                    ? "border-[#2557D6] bg-white text-[#2557D6]"
-                    : "border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318]"
-                }`}
-              >
-                <KeyRound className="w-4 h-4" />
-                <span>{hasCustomApi ? "API 接口 · 已配置" : "API 接口"}</span>
-              </button>
-              <PWAInstallButton />
             </div>
           </div>
 
@@ -302,40 +327,14 @@ export function VinylShelfView({
 
   return (
     <section className="max-w-7xl mx-auto px-4 md:px-6 py-5 md:py-8">
-      {/* Shelf Header & Workspace Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-[#E2E5EA]">
-        <div>
-          <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
-            黑胶藏品架
-          </h1>
-          <p className="mt-1 text-sm text-[#5B6270] tabular-nums">
-            共收录 {vinyls.length} 张唱片 · 累计聆听 {totalSpins} 次 · 本地离线保存
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={onOpenApiSettings}
-            className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer ${
-              hasCustomApi
-                ? "border-[#2557D6] bg-white hover:bg-[#F6F7F8] text-[#2557D6]"
-                : "border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318]"
-            }`}
-          >
-            <KeyRound className={`w-4 h-4 ${hasCustomApi ? "text-[#2557D6]" : "text-[#5B6270]"}`} />
-            <span>{hasCustomApi ? "API 接口 · 已配置" : "API 接口"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onOpenBackup}
-            className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-sm font-medium text-[#111318] inline-flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Database className="w-4 h-4 text-[#5B6270]" />
-            <span>本地备份</span>
-          </button>
-        </div>
+      {/* Clean Shelf Header */}
+      <div className="pb-4 border-b border-[#E2E5EA]">
+        <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
+          黑胶藏品架
+        </h1>
+        <p className="mt-1 text-sm text-[#5B6270] tabular-nums">
+          共收录 {vinyls.length} 张唱片 · 累计聆听 {totalSpins} 次 · 本地离线保存
+        </p>
       </div>
 
       {/* Search, Genre Filter Tabs, View Mode & Sort Row */}
@@ -353,18 +352,19 @@ export function VinylShelfView({
           </div>
 
           <div className="flex items-center justify-between gap-2.5 flex-wrap">
-            {/* View Layout Switcher: Waterfall / List / 2-Col / 3-Col */}
+            {/* View Layout Switcher: 单列 / 双列 / 三列 / 四列 / 列表 */}
             <div
               role="group"
               aria-label="视图切换"
-              className="flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-lg"
+              className="flex items-center gap-0.5 sm:gap-1 p-1 bg-[#EBEDF0] rounded-lg overflow-x-auto max-w-full"
             >
               {(
                 [
-                  { id: "waterfall", label: "瀑布流", icon: Rows3 },
-                  { id: "list", label: "列表", icon: LayoutList },
+                  { id: "single", label: "单列", icon: Square },
                   { id: "grid2", label: "双列", icon: Columns2 },
                   { id: "grid3", label: "三列", icon: Columns3 },
+                  { id: "grid4", label: "四列", icon: Grid2x2 },
+                  { id: "list", label: "列表", icon: LayoutList },
                 ] as const
               ).map((mode) => {
                 const Icon = mode.icon;
@@ -375,13 +375,13 @@ export function VinylShelfView({
                     type="button"
                     onClick={() => setLayout(mode.id)}
                     aria-pressed={active}
-                    className={`min-h-[36px] px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    className={`min-h-[36px] px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       active
                         ? "bg-white text-[#111318] shadow-xs"
                         : "text-[#5B6270] hover:text-[#111318]"
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{mode.label}</span>
                   </button>
                 );
@@ -408,6 +408,7 @@ export function VinylShelfView({
                 className="min-h-[44px] px-2.5 py-2 rounded-lg border border-[#E2E5EA] bg-white text-xs sm:text-sm text-[#111318] focus:outline-none focus:border-[#2557D6] cursor-pointer"
               >
                 <option value="recent">最近入库</option>
+                <option value="rating_desc">评分最高</option>
                 <option value="most_played">聆听最多</option>
                 <option value="last_played">最近播放</option>
                 <option value="year_asc">年份升序</option>
@@ -447,152 +448,67 @@ export function VinylShelfView({
         </div>
       ) : (
         <>
-          {/* 1. List View */}
-          {layout === "list" && (
-            <div className="mt-5 bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden divide-y divide-[#E2E5EA]">
-              {pagedVinyls.map((vinyl) => {
-                const isSpinning = spinningId === vinyl.id;
-                return (
-                  <article key={vinyl.id} className="p-3.5 sm:px-5 sm:py-4 hover:bg-[#F9FAFB] transition-colors">
-                    <div className="flex items-center gap-3.5">
-                      <button
-                        type="button"
-                        onClick={() => onSelectVinyl(vinyl)}
-                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0 cursor-pointer"
-                      >
-                        <CoverImage
-                          src={vinyl.coverImage}
-                          alt={`${vinyl.title} 封面`}
-                          title={vinyl.title}
-                          className={`w-full h-full object-cover ${isSpinning ? "animate-vinyl-spin" : ""}`}
-                        />
-                      </button>
-
-                      <div className="min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => onSelectVinyl(vinyl)}
-                          className="text-left w-full cursor-pointer group"
-                        >
-                          <h2 className="font-display text-sm sm:text-base font-semibold text-[#111318] truncate group-hover:text-[#2557D6] transition-colors">
-                            {vinyl.title}
-                          </h2>
-                        </button>
-                        {renderArtistOrSeriesLink(vinyl)}
-                        <p className="mt-1 text-xs text-[#5B6270] truncate tabular-nums">
-                          {[vinyl.genre, vinyl.year, vinyl.label, `已听 ${vinyl.playCount} 次`]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(vinyl.id)}
-                          aria-label={`从唱片架删除 ${vinyl.title}`}
-                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickSpin(vinyl)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          <span className="hidden sm:inline">聆听 +1</span>
-                          <span className="sm:hidden">+1</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {confirmDeleteId === vinyl.id && (
-                      <div className="mt-3 pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#991B1B]">确认移除此专辑？</span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-medium text-[#111318] cursor-pointer"
-                          >
-                            取消
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmDeleteId(null);
-                              void onDeleteVinyl(vinyl.id);
-                            }}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
-                          >
-                            删除
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
-          {/* 2. Waterfall (Single-Col Mobile / Multi-Col Masonry Desktop) */}
-          {layout === "waterfall" && (
-            <div className="mt-6 columns-1 sm:columns-2 lg:columns-3 xl:columns-4 gap-5 space-y-5">
+          {/* 1. Single-Column (Mobile 1-Col / Desktop 3-Col) */}
+          {layout === "single" && (
+            <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
               {pagedVinyls.map((vinyl) => {
                 const isSpinning = spinningId === vinyl.id;
                 return (
                   <article
                     key={vinyl.id}
-                    className="break-inside-avoid bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden flex flex-col transition-transform duration-150 hover:-translate-y-0.5"
+                    className="bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onSelectVinyl(vinyl)}
-                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6]"
-                    >
-                      <CoverImage
-                        src={vinyl.coverImage}
-                        alt={`${vinyl.title} 封面`}
-                        title={vinyl.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                          isSpinning ? "animate-vinyl-spin" : ""
-                        }`}
-                      />
-                    </button>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectVinyl(vinyl)}
+                        className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6]"
+                      >
+                        <CoverImage
+                          src={vinyl.coverImage}
+                          alt={`${vinyl.title} 封面`}
+                          title={vinyl.title}
+                          className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                            isSpinning ? "animate-vinyl-spin" : ""
+                          }`}
+                        />
+                      </button>
 
-                    <div className="p-4 flex flex-col gap-3">
-                      <div>
-                        <button
-                          type="button"
-                          onClick={() => onSelectVinyl(vinyl)}
-                          className="text-left w-full cursor-pointer group"
-                        >
-                          <h2 className="font-display text-base font-semibold text-[#111318] group-hover:text-[#2557D6] transition-colors">
-                            {vinyl.title}
-                          </h2>
-                        </button>
+                      <div className="p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onSelectVinyl(vinyl)}
+                            className="text-left flex-1 min-w-0 cursor-pointer group"
+                          >
+                            <h2 className="font-display text-base font-semibold text-[#111318] group-hover:text-[#2557D6] transition-colors truncate">
+                              {vinyl.title}
+                            </h2>
+                          </button>
+                          <StarRating value={vinyl.rating} readonly size="xs" />
+                        </div>
 
                         {renderArtistOrSeriesLink(vinyl)}
 
-                        <p className="mt-1.5 text-xs text-[#5B6270] tabular-nums">
+                        <p className="mt-1.5 text-xs text-[#5B6270] truncate tabular-nums">
                           {[vinyl.genre, vinyl.year, vinyl.label].filter(Boolean).join(" · ")}
                         </p>
 
                         {vinyl.moodTags && vinyl.moodTags.length > 0 && (
-                          <p className="mt-1.5 text-xs text-[#5B6270]">
+                          <p className="mt-1.5 text-xs text-[#5B6270] truncate">
                             {vinyl.moodTags.join(" / ")}
                           </p>
                         )}
 
                         {vinyl.notes && (
-                          <p className="mt-2 text-xs text-[#374151] leading-relaxed line-clamp-3">
+                          <p className="mt-2 text-xs text-[#374151] leading-relaxed line-clamp-2">
                             {vinyl.notes}
                           </p>
                         )}
                       </div>
+                    </div>
 
+                    <div className="px-4 pb-4">
                       {confirmDeleteId === vinyl.id ? (
                         <div className="pt-3 border-t border-[#E2E5EA] flex items-center justify-between gap-2">
                           <span className="text-xs font-medium text-[#991B1B]">确认移除此专辑？</span>
@@ -654,11 +570,12 @@ export function VinylShelfView({
             </div>
           )}
 
-          {/* 3. 2-Column Grid (Mobile 2-Col / Desktop 4-Col) */}
+          {/* 2. 2-Column Grid (Mobile 2-Col / Desktop 4-Col) — Strict fixed heights for uniform alignment */}
           {layout === "grid2" && (
             <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
               {pagedVinyls.map((vinyl) => {
                 const isSpinning = spinningId === vinyl.id;
+                const metaText = [vinyl.genre, vinyl.year].filter(Boolean).join(" · ");
                 return (
                   <article
                     key={vinyl.id}
@@ -667,7 +584,7 @@ export function VinylShelfView({
                     <button
                       type="button"
                       onClick={() => onSelectVinyl(vinyl)}
-                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6]"
+                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
                     >
                       <CoverImage
                         src={vinyl.coverImage}
@@ -679,29 +596,36 @@ export function VinylShelfView({
                       />
                     </button>
 
-                    <div className="p-2.5 sm:p-4 flex-1 flex flex-col justify-between gap-2 sm:gap-3">
-                      <div>
+                    <div className="p-2.5 sm:p-3.5 flex flex-col gap-1.5 sm:gap-2">
+                      <div className="space-y-0.5">
                         <button
                           type="button"
                           onClick={() => onSelectVinyl(vinyl)}
-                          className="text-left w-full cursor-pointer group"
+                          className="text-left w-full h-5 sm:h-6 flex items-center cursor-pointer group"
                         >
-                          <h2 className="font-display text-sm sm:text-base font-semibold text-[#111318] line-clamp-1 group-hover:text-[#2557D6] transition-colors">
+                          <h2 className="font-display text-sm sm:text-base font-semibold text-[#111318] truncate leading-5 sm:leading-6 w-full group-hover:text-[#2557D6] transition-colors">
                             {vinyl.title}
                           </h2>
                         </button>
-                        {renderArtistOrSeriesLink(vinyl, true)}
-                        <p className="mt-1 text-[11px] sm:text-xs text-[#5B6270] truncate tabular-nums">
-                          {[vinyl.genre, vinyl.year].filter(Boolean).join(" · ")}
-                        </p>
+
+                        <div className="h-5 flex items-center min-w-0 overflow-hidden">
+                          {renderArtistOrSeriesLink(vinyl, true)}
+                        </div>
+
+                        <div className="h-4 flex items-center justify-between gap-1.5 overflow-hidden">
+                          <span className="text-[11px] sm:text-xs text-[#5B6270] truncate tabular-nums leading-4">
+                            {metaText || "\u00A0"}
+                          </span>
+                          <StarRating value={vinyl.rating} readonly size="xs" />
+                        </div>
                       </div>
 
                       {confirmDeleteId === vinyl.id ? (
-                        <div className="pt-2 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
+                        <div className="h-10 pt-2 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[32px] px-2 py-1 rounded border border-[#E2E5EA] bg-white text-[11px] text-[#111318] cursor-pointer"
+                            className="min-h-[30px] px-2 py-0.5 rounded border border-[#E2E5EA] bg-white text-[11px] text-[#111318] cursor-pointer"
                           >
                             取消
                           </button>
@@ -711,13 +635,13 @@ export function VinylShelfView({
                               setConfirmDeleteId(null);
                               void onDeleteVinyl(vinyl.id);
                             }}
-                            className="min-h-[32px] px-2 py-1 rounded bg-[#DC2626] text-white text-[11px] font-medium cursor-pointer"
+                            className="min-h-[30px] px-2 py-0.5 rounded bg-[#DC2626] text-white text-[11px] font-medium cursor-pointer"
                           >
                             确认删除
                           </button>
                         </div>
                       ) : (
-                        <div className="pt-2 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
+                        <div className="h-10 pt-2 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
                           <span className="text-[11px] sm:text-xs font-mono tabular-nums text-[#5B6270]">
                             <strong className="text-[#111318] font-semibold">{vinyl.playCount}</strong> 次
                           </span>
@@ -727,14 +651,14 @@ export function VinylShelfView({
                               type="button"
                               onClick={() => setConfirmDeleteId(vinyl.id)}
                               aria-label={`从唱片架删除 ${vinyl.title}`}
-                              className="min-w-[34px] min-h-[34px] sm:min-w-[40px] sm:min-h-[40px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                              className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
                             <button
                               type="button"
                               onClick={() => handleQuickSpin(vinyl)}
-                              className="min-h-[34px] sm:min-h-[40px] px-2 sm:px-3 py-1 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                              className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Play className="w-3 h-3 fill-current" />
                               <span className="hidden sm:inline">聆听 +1</span>
@@ -750,9 +674,9 @@ export function VinylShelfView({
             </div>
           )}
 
-          {/* 4. 3-Column Grid (Mobile 3-Col / Desktop 5-6 Col) */}
+          {/* 3. 3-Column Grid (Mobile 3-Col / Desktop 5-Col) — Strict fixed heights */}
           {layout === "grid3" && (
-            <div className="mt-6 grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 sm:gap-4">
+            <div className="mt-6 grid grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-4">
               {pagedVinyls.map((vinyl) => {
                 const isSpinning = spinningId === vinyl.id;
                 return (
@@ -763,7 +687,7 @@ export function VinylShelfView({
                     <button
                       type="button"
                       onClick={() => onSelectVinyl(vinyl)}
-                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6]"
+                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
                     >
                       <CoverImage
                         src={vinyl.coverImage}
@@ -775,37 +699,195 @@ export function VinylShelfView({
                       />
                     </button>
 
-                    <div className="p-2 sm:p-3 flex-1 flex flex-col justify-between gap-1.5">
-                      <div>
+                    <div className="p-2 sm:p-3 flex flex-col gap-1.5">
+                      <div className="space-y-0.5">
                         <button
                           type="button"
                           onClick={() => onSelectVinyl(vinyl)}
-                          className="text-left w-full cursor-pointer group"
+                          className="text-left w-full h-4 sm:h-5 flex items-center cursor-pointer group"
                         >
-                          <h2 className="font-display text-xs sm:text-sm font-semibold text-[#111318] line-clamp-1 group-hover:text-[#2557D6] transition-colors">
+                          <h2 className="font-display text-xs sm:text-sm font-semibold text-[#111318] truncate leading-4 sm:leading-5 w-full group-hover:text-[#2557D6] transition-colors">
                             {vinyl.title}
                           </h2>
                         </button>
-                        <p className="mt-0.5 text-[11px] text-[#5B6270] truncate">
-                          {vinyl.artist}
+                        <p className="h-4 leading-4 text-[11px] text-[#5B6270] truncate">
+                          {vinyl.artist || "\u00A0"}
                         </p>
                       </div>
 
-                      <div className="pt-1.5 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-mono tabular-nums text-[#5B6270]">
-                          {vinyl.playCount}次
-                        </span>
+                      <div className="h-8 pt-1.5 border-t border-[#E2E5EA] flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="text-[11px] font-mono tabular-nums text-[#5B6270] truncate">
+                            {vinyl.playCount}次
+                          </span>
+                          <StarRating value={vinyl.rating} readonly size="xs" />
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleQuickSpin(vinyl)}
                           aria-label={`记录聆听 ${vinyl.title}`}
-                          className="min-h-[30px] min-w-[30px] px-1.5 py-0.5 rounded-md bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] text-[11px] font-medium inline-flex items-center justify-center gap-0.5 cursor-pointer"
+                          className="h-[26px] px-1.5 rounded-md bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] text-[11px] font-medium inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
                         >
                           <Play className="w-2.5 h-2.5 fill-current" />
                           <span>+1</span>
                         </button>
                       </div>
                     </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 4. 4-Column Grid (Mobile 4-Col / Desktop 6-8 Col) — Ultra-clean uniform cover grid */}
+          {layout === "grid4" && (
+            <div className="mt-6 grid grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 sm:gap-3">
+              {pagedVinyls.map((vinyl) => {
+                const isSpinning = spinningId === vinyl.id;
+                return (
+                  <article
+                    key={vinyl.id}
+                    className="bg-white border border-[#E2E5EA] rounded-lg sm:rounded-xl overflow-hidden flex flex-col transition-transform duration-150 hover:-translate-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectVinyl(vinyl)}
+                      className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
+                    >
+                      <CoverImage
+                        src={vinyl.coverImage}
+                        alt={`${vinyl.title} 封面`}
+                        title={vinyl.title}
+                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
+                          isSpinning ? "animate-vinyl-spin" : ""
+                        }`}
+                      />
+                    </button>
+
+                    <div className="p-1.5 sm:p-2 flex flex-col gap-1">
+                      <div className="space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onSelectVinyl(vinyl)}
+                          className="text-left w-full h-4 flex items-center cursor-pointer group"
+                        >
+                          <h2 className="font-display text-[11px] sm:text-xs font-semibold text-[#111318] truncate leading-4 w-full group-hover:text-[#2557D6] transition-colors">
+                            {vinyl.title}
+                          </h2>
+                        </button>
+                        <p className="h-3.5 leading-3.5 text-[10px] sm:text-[11px] text-[#5B6270] truncate">
+                          {vinyl.artist || "\u00A0"}
+                        </p>
+                      </div>
+
+                      <div className="h-6 pt-1 border-t border-[#E2E5EA] flex items-center justify-between gap-0.5">
+                        <span className="text-[10px] font-mono tabular-nums text-[#5B6270] truncate">
+                          {vinyl.rating ? `★${vinyl.rating}` : `${vinyl.playCount}次`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickSpin(vinyl)}
+                          aria-label={`记录聆听 ${vinyl.title}`}
+                          title="聆听 +1"
+                          className="w-5 h-5 rounded bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Play className="w-2.5 h-2.5 fill-current" />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 5. List View (5th option) */}
+          {layout === "list" && (
+            <div className="mt-5 bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden divide-y divide-[#E2E5EA]">
+              {pagedVinyls.map((vinyl) => {
+                const isSpinning = spinningId === vinyl.id;
+                return (
+                  <article key={vinyl.id} className="p-3.5 sm:px-5 sm:py-4 hover:bg-[#F9FAFB] transition-colors">
+                    <div className="flex items-center gap-3.5">
+                      <button
+                        type="button"
+                        onClick={() => onSelectVinyl(vinyl)}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0 cursor-pointer"
+                      >
+                        <CoverImage
+                          src={vinyl.coverImage}
+                          alt={`${vinyl.title} 封面`}
+                          title={vinyl.title}
+                          className={`w-full h-full object-cover ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                        />
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => onSelectVinyl(vinyl)}
+                            className="text-left min-w-0 flex-1 cursor-pointer group"
+                          >
+                            <h2 className="font-display text-sm sm:text-base font-semibold text-[#111318] truncate group-hover:text-[#2557D6] transition-colors">
+                              {vinyl.title}
+                            </h2>
+                          </button>
+                          <StarRating value={vinyl.rating} readonly size="xs" />
+                        </div>
+                        {renderArtistOrSeriesLink(vinyl)}
+                        <p className="mt-1 text-xs text-[#5B6270] truncate tabular-nums">
+                          {[vinyl.genre, vinyl.year, vinyl.label, `已听 ${vinyl.playCount} 次`]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(vinyl.id)}
+                          aria-label={`从唱片架删除 ${vinyl.title}`}
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickSpin(vinyl)}
+                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span className="hidden sm:inline">聆听 +1</span>
+                          <span className="sm:hidden">+1</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {confirmDeleteId === vinyl.id && (
+                      <div className="mt-3 pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#991B1B]">确认移除此专辑？</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-medium text-[#111318] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              void onDeleteVinyl(vinyl.id);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 );
               })}

@@ -43,12 +43,12 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 ---
 
 ## 核心功能
-### 1. 拍照识碟、方向旋转与官方同版封面校验
+### 1. 拍照识碟、半盘颜色预览与三级数据库匹配
 - 点击顶部 **「拍照加碟」** 直接调起手机相机拍照，或通过「相册 / 手动」从照片图库与本地文件中选图。
 - 拍照或选图后先进入 **方向旋转预览页**，支持左/右 90° 手动旋转摆正，确保封面识图与本地保存方向准确。
-- 识别专辑名称、艺人、发行年份、流派、厂牌、唱片规格及代表曲目。
-- 自动联网按 **Top 1–3 数据库顺序** 检索高清官方专辑封面与曲目歌单；未命中官方版本时，支持切换备选数据库重试或将实拍图裁剪压缩为 `800×800 WebP` 本地保存。
-- 入库与详情主图展示 **露出半张盘面** 的实体颜色预览，可随时切换黑胶材质与透明彩胶颜色，并聚合展示 **Apple Music / 豆包 App / Google 搜索** 结果。
+- 识别专辑名称、艺人、发行年份、流派、厂牌、唱片规格及代表曲目，并内置 **露出半张黑胶盘面** 的实体颜色预览（经典黑胶、红透、蓝透、白胶、白透等多种配色），入库与详情页点击盘面均可随时换色。
+- 默认优先联网匹配 **Top 1 · Apple Music / iTunes**（免 Token、高准确度）高清官方封面与完整曲目；若未命中或版本不符，支持在识碟预览页与详情页手动切换 **Top 2（MusicBrainz / Cover Art Archive）** 与 **Top 3（公开黑胶目录）** 重试匹配，也可将实拍图裁剪压缩为 `800×800 WebP` 本地保存。
+- 唱片详情页整合 **Apple Music、豆包 App 搜索、Google 搜索** 三路检索展示，并支持一键生成 AI 专辑背景与乐评摘要。
 
 ### 2. 多视图黑胶藏品架、评分与分页浏览
 - 支持 **单列 / 双列 / 三列 / 四列 / 列表** 五种布局视图切换（手机端与桌面端均适配并记忆偏好），多列视图采用固定文字行高，版面整齐无多余空白。
@@ -57,52 +57,59 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 - 支持关键词搜索（专辑名、艺术家、厂牌、风格标签）与流派筛选，以及一键记录「听一次」与聆听笔记；详情抽屉支持修改档案、评分、盘面颜色、替换/重新匹配封面与编辑歌单。
 
 ### 3. 艺术家档案 & 合辑系列收集 Check List
-- **个人 / 乐队档案**：展示音乐人生卒/成立时间、生平风格演变、重要里程碑时间线，以及核心专辑 Check List；支持从歌曲曲目直接进入对应艺人详情。
+- **个人 / 乐队档案**：展示音乐人生卒/成立时间、生平风格演变、重要里程碑时间线，以及核心专辑 Check List；支持从歌曲曲目或唱片卡直接点击跳转对应艺人页。
 - **合辑系列表格（Various Artists）**：针对无单一固定艺人的合辑黑胶，支持通过封面或系列名称生成全卷对照表。
 - Check List 自动比对本地黑胶库计算集碟进度，同时也支持 **自由勾选/取消勾选**、**手动添加专辑（支持从同系列或本地唱片复制）**、一键加入想收清单或拍照补齐。
 
-### 4. 听歌统计、猜你喜欢与个性化「设置」中心
-- **听歌统计**：统计累计聆听次数、流派分布（支持快捷更名与合并流派）、盘面颜色分布（点击可查看对应专辑）、常听唱片排行、近期聆听流水与想收清单。
+### 4. 听歌统计、猜你喜欢与视听主题系统
+- **听歌统计**：统计累计聆听次数、流派分布（支持快捷更名及多流派批量合并）、**盘面颜色分布**（仅显示已收录色彩，点击可展开查看对应专辑）、常听唱片排行、近期聆听流水与想收清单。
 - **猜你喜欢**：结合本地藏品与聆听次数偏好生成推荐清单，支持一键加入想收或直接拍照收录。
-- **设置中心（底部导航第 5 项）**：集中收纳 **国内外多模型 API 接口配置**、**界面风格与视听氛围**（节日/生肖/节气主题、昼夜模式、字体字号、粒子特效、氛围音乐及自定义导入）、**本地备份与迁移** 以及 **添加到桌面 App（PWA）**。
+- **界面风格与视听氛围**：提供 **极简唱片馆 / 圣诞冬夜 / 中国农历生肖年 / 二十四节气 / 自定义导入** 多种预设风格；支持昼夜模式（跟随系统/白天/黑夜）、三种字体与四档字号调节、克制轻盈的页面微粒特效（雪花/金烁/花瓣/萤火/落叶）及自适应循环轻音乐；支持导入本地背景壁纸、循环音乐与主题 JSON，并在弹窗内查看参数标准、一键复制或导出示例模板。
 
-### 5. 多人分发友好：自带国内外多模型 API 配置
-- 底部 **「设置」** 页内置 **「API 接口与模型通道」** 配置弹窗，分为默认 Gemini、国内主流 API 与国外主流 API 三大通道。
-- 将网站分发给朋友或网友使用时，每位访问者可按自身网络与账号填入自己的 Key 或接口地址（仅保存在各自浏览器的 `localStorage` 中，互不干扰、不消耗站长配额），并支持一键「测试连接」。
+### 5. 多人分发友好：国内外多模型 API 通道与本地备份
+- 底部 **「设置」** 页集中收纳 **API 接口与模型通道**、**本地备份与迁移**（导出完整 JSON 备份文件，支持「合并保留」或「覆盖替换」恢复）以及 **添加到桌面 App（PWA）**。
+- API 设置支持在 **站点默认 Gemini**、**中国国内主流大模型**（豆包 / DeepSeek / 通义千问 / 智谱 / Kimi 等 OpenAI 兼容接口）与 **国外主流大模型**（OpenAI / Claude 等）之间按需切换。
+- 将网站分发给朋友或网友使用时，每位访问者填入的密钥与模型地址仅保存在各自浏览器的 `localStorage` 中，互不干扰、不消耗站长配额，并支持一键「测试连接」。
 
 ---
 
 ## 技术栈
 
-- **前端**：React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide Icons
-- **本地存储**：Browser IndexedDB + `localStorage` + `vite-plugin-pwa`（支持添加到手机主屏幕离线查看）
+- **前端框架**：React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Lucide Icons
+- **动画与视听**：Motion + HTML5 Canvas 轻量微粒系统 + Web Audio API 主题氛围合成器（兼支持自定义循环音频）
+- **本地存储与离线**：Browser IndexedDB（黑胶档案、聆听日志、艺人/系列缓存、自定义壁纸与音频）+ `localStorage`（视图偏好、多模型 API 配置、主题字体设置）+ `vite-plugin-pwa`（Service Worker 与主屏幕安装）
+- **AI 与外部检索**：`@google/genai` SDK（`gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` / `gemini-4-hydrogen`）、OpenAI 兼容及 Anthropic 协议透传；联动 Apple Music / iTunes、MusicBrainz / Cover Art Archive 与公开目录检索
 - **后端代理（二选一）**：
-  - **Node.js / Express**：`server.ts`（开发环境与独立 Node 部署）
-  - **Apache + PHP（7.4 – 8.3）**：`public/api/index.php`（零 Composer 依赖，适合 Bluehost 等共享虚拟主机）
+  - **Node.js / Express**：`server.ts`（开发环境 `tsx` 热运行与独立 Node 部署）
+  - **Apache + PHP（7.4 – 8.3）**：`public/api/index.php`（基于 cURL + JSON，零 Composer 依赖，支持默认 Gemini 与国内外第三方大模型请求头透传，适配 Bluehost 等共享虚拟主机）
 
 ---
 
 ## 目录结构
 
 ```text
-├── index.html                  # 应用入口 HTML
-├── server.ts                   # Express 开发服务器与后端 API 代理
+├── index.html                      # 应用入口 HTML 与元数据配置
+├── server.ts                       # Express 开发服务器与多模型 API 后端代理
+├── vite.config.ts                  # Vite 8 与 PWA（Service Worker / Manifest）配置
 ├── public/
-│   ├── .htaccess               # Apache 重写与敏感文件保护规则
+│   ├── .htaccess                   # Apache 重写、SPA 路由回退与敏感文件保护规则
+│   ├── icon.svg / pwa-*.png        # PWA 应用图标资源
 │   └── api/
-│       ├── index.php           # PHP 后端代理（Bluehost / Apache 部署用）
-│       └── config.example.php  # PHP 端 API Key 配置示例
+│       ├── index.php               # PHP 后端代理（Bluehost / Apache 共享主机用）
+│       └── config.example.php      # PHP 端默认 API Key 配置示例
 ├── src/
-│   ├── App.tsx                 # 主应用状态与页面调度
-│   ├── types/vinyl.ts          # 数据结构类型定义
+│   ├── App.tsx                     # 主应用状态调度、主题/音频同步与页面路由
+│   ├── index.css                   # 全局样式与昼夜/节日主题 CSS 变量映射
+│   ├── types/vinyl.ts              # 唱片、盘面颜色、数据库分级与档案数据结构定义
 │   ├── lib/
-│   │   ├── apiClient.ts        # 前端多模型 API 请求封装（支持国内外接口与 Key）
-│   │   ├── db.ts               # IndexedDB 本地数据库封装与导入导出
-│   │   ├── discColors.ts       # 黑胶盘面色彩与材质定义
-│   │   ├── imageUtils.ts       # 前端图片旋转、裁剪与 WebP 压缩工具
-│   │   └── theme.ts            # 节日/生肖/节气主题、字体、自定义资源与合成音频控制
-│   └── components/             # 藏品架、半盘颜色预览、拍照入库、详情评分、艺人/系列、统计、特效与设置组件
-└── BLUEHOST_DEPLOY.md          # Bluehost 共享空间详细部署说明
+│   │   ├── apiClient.ts            # 前端多模型 API 请求封装（默认 Gemini / 国内 / 国外）
+│   │   ├── db.ts                   # IndexedDB 本地数据库封装与完整备份导入导出
+│   │   ├── discColors.ts           # 黑胶盘面色彩与透明材质视觉配置
+│   │   ├── imageUtils.ts           # 前端图片旋转、正方形裁剪与 WebP 压缩工具
+│   │   ├── sampleData.ts           # 首次体验示例黑胶数据
+│   │   └── theme.ts                # 节日/生肖/节气主题解析、字体字号与 Web Audio 合成控制
+│   └── components/                 # 藏品架、半盘颜色预览、拍照入库、详情编辑、艺人/系列、统计、推荐、特效与设置组件
+└── BLUEHOST_DEPLOY.md              # Bluehost 共享空间详细部署说明
 ```
 
 ---
@@ -110,8 +117,8 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 ## 本地运行（Node.js）
 
 ### 环境要求
-- Node.js 18+（或 Bun）
-- 一个 [Google AI Studio](https://aistudio.google.com/apikey) 的 Gemini API Key（可选，也可在应用「设置 → API 接口」弹窗中动态填入）
+- Node.js 18+（建议 Node.js 20+ 或 22+；或使用 Bun）
+- 默认接口可配置一个 [Google AI Studio](https://aistudio.google.com/apikey) 的 `GEMINI_API_KEY`（**可选**：如果不配环境变量，也可启动后直接在应用底部「设置 → API 接口」填入 Gemini 或豆包 / DeepSeek / OpenAI / Claude 等密钥）
 
 ### 启动步骤
 
@@ -120,25 +127,26 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
    npm install
    ```
 
-2. 配置环境变量（参考 `.env.example`）：
+2. 配置环境变量（参考 `.env.example`，如全部由前端设置页填 Key 可跳过）：
    ```bash
    cp .env.example .env
    ```
-   编辑 `.env` 文件，填入 `GEMINI_API_KEY`：
+   编辑 `.env` 文件，填入默认 `GEMINI_API_KEY`：
    ```env
    GEMINI_API_KEY="你的_GEMINI_API_KEY"
    ```
 
-3. 启动开发服务器（默认监听 `3000` 端口）：
+3. 启动开发服务器（运行 `tsx server.ts`，默认监听 `3000` 端口）：
    ```bash
    npm run dev
    ```
 
-4. 构建生产版本：
+4. 类型检查与构建生产版本：
    ```bash
+   npm run lint
    npm run build
    ```
-   构建产物输出在 `dist/` 目录，可使用 `npm start` 运行 Node 服务，或直接把 `dist/` 部署到支持 PHP 的共享主机。
+   构建产物输出在 `dist/` 目录（已自动包含 PWA 资源、`.htaccess` 与 `api/` 目录）。若需以 Node 服务直接运行生产环境，可执行 `npm start`（需 Node.js 22.6+ 原生运行 `.ts`）或 `npx tsx server.ts`。
 
 ---
 
@@ -146,9 +154,12 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 如果你希望直接部署到无需 Node.js 的 PHP 虚拟主机：
 
-1. 本地执行 `npm run build` 生成 `dist/` 文件夹。
-2. 将 `dist/` 内所有文件（包含隐藏文件 `.htaccess` 与 `api/` 目录）上传到站点根目录。
-3. 复制 `api/config.example.php` 为 `api/config.php`，按需填入默认 `GEMINI_API_KEY`（如果不填，访问者也可直接在底部「设置 → API 接口」填写各自密钥使用）。
+1. 本地执行 `npm run build` 生成完整的 `dist/` 文件夹。
+2. 将 `dist/` 内**所有文件**（务必在文件管理器开启「显示隐藏文件」，确保 `.htaccess`、`manifest.webmanifest`、`sw.js` 与 `api/` 目录一同上传）部署到站点根目录或独立子域名目录。
+3. API 密钥配置（二选一）：
+   - **站长统一提供默认额度**：将 `api/config.example.php` 复制重命名为 `api/config.php`，填入默认 `GEMINI_API_KEY`（`.htaccess` 已内置拦截规则保护 `config.php` 不被外部访问）。
+   - **纯自填密钥分发**：无需修改 `config.php`，访问者可直接在网页底部「设置 → API 接口」填写各自的 Gemini、国内主流大模型或国外主流大模型 Key 使用。
+4. 打开 `https://你的域名/api/health`，若返回 `{"ok":true,"runtime":"php"}` 即表示代理生效；建议开启免费 SSL（HTTPS），以便正常调用手机摄像头拍照识碟及安装 PWA。
 
 完整步骤请查看 [BLUEHOST_DEPLOY.md](./BLUEHOST_DEPLOY.md)。
 
@@ -156,5 +167,5 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 ## 隐私与数据说明
 
-- 所有唱片收藏、封面图片、评分、聆听记录与个人 API 配置均存储在用户自己的浏览器本地（IndexedDB / `localStorage`），应用服务端不保存用户个人数据。
-- 建议定期通过 **「设置 → 本地备份与迁移」** 导出 JSON 文件妥善保存，以防清理浏览器缓存导致数据丢失。
+- 所有唱片收藏、实拍/官方封面、盘面颜色、评分、聆听记录、自定义壁纸与背景音乐（IndexedDB）以及个人 API 配置与主题偏好（`localStorage`）均仅保存在用户自己的浏览器本地，服务端代理仅负责转发识图与文本请求，不存储任何个人数据。
+- 建议定期通过 **「设置 → 本地备份与迁移」** 导出完整 JSON 备份文件妥善保存（自定义主题配置亦可在风格设置区单独导出），以防清理浏览器缓存导致本地数据丢失。

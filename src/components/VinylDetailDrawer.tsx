@@ -1,15 +1,16 @@
 import {
   Check,
   Clock,
+  Copy,
   Disc3,
   Edit3,
   ExternalLink,
   ImagePlus,
   Layers,
   Loader2,
-  Music,
   Play,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
   User,
@@ -20,7 +21,10 @@ import type { ChangeEvent, FormEvent } from "react";
 import { apiFetch } from "../lib/apiClient";
 import { isVariousArtists } from "../lib/db";
 import { compressImageFile, convertDataUrlToSquareWebp } from "../lib/imageUtils";
+import { DEFAULT_DISC_COLOR_ID, getDiscColorPreset } from "../lib/discColors";
 import type {
+  AlbumSearchSummary,
+  DatabaseTier,
   ListeningLog,
   MusicPlatformLinks,
   TrackItem,
@@ -30,6 +34,7 @@ import { CoverImage } from "./CoverImage";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
 import { StarRating } from "./StarRating";
+import { CoverWithHalfVinyl, DiscColorSelectorGrid } from "./VinylDiscPreview";
 
 interface VinylDetailDrawerProps {
   vinyl: VinylRecord | null;
@@ -104,13 +109,16 @@ export function VinylDetailDrawer({
   const [editFormat, setEditFormat] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [editRating, setEditRating] = useState<number | undefined>(undefined);
+  const [editDiscColor, setEditDiscColor] = useState<string>(DEFAULT_DISC_COLOR_ID);
   const [editIsCompilation, setEditIsCompilation] = useState(false);
   const [editSeriesName, setEditSeriesName] = useState("");
   const [editCoverImage, setEditCoverImage] = useState("");
-  const [editNeteaseUrl, setEditNeteaseUrl] = useState("");
-  const [editQqUrl, setEditQqUrl] = useState("");
-  const [editAppleUrl, setEditAppleUrl] = useState("");
   const [editTracklistText, setEditTracklistText] = useState("");
+  const [coverTriedTier, setCoverTriedTier] = useState<DatabaseTier>("top1");
+  const [enrichTriedTier, setEnrichTriedTier] = useState<DatabaseTier>("top1");
+  const [isLoadingSummary, setIsLoadingSummary] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [doubaoCopiedMsg, setDoubaoCopiedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!vinyl) return;
@@ -119,6 +127,10 @@ export function VinylDetailDrawer({
     setIsRefreshingCover(false);
     setCoverFeedback(null);
     setEnrichFeedback(null);
+    setSummaryError(null);
+    setDoubaoCopiedMsg(null);
+    setCoverTriedTier("top1");
+    setEnrichTriedTier("top1");
     setSpinNote("");
     setEditTitle(vinyl.title);
     setEditArtist(vinyl.artist);
@@ -128,23 +140,19 @@ export function VinylDetailDrawer({
     setEditFormat(vinyl.format);
     setEditNotes(vinyl.notes || "");
     setEditRating(vinyl.rating);
+    setEditDiscColor(vinyl.discColor || DEFAULT_DISC_COLOR_ID);
     setEditIsCompilation(isCompilationVinyl(vinyl));
     setEditSeriesName(vinyl.seriesName || "");
     setEditCoverImage(vinyl.coverImage || "");
-    setEditNeteaseUrl(vinyl.musicLinks?.netease || "");
-    setEditQqUrl(vinyl.musicLinks?.qqMusic || "");
-    setEditAppleUrl(vinyl.musicLinks?.appleMusic || "");
     setEditTracklistText(formatTracklistText(vinyl.tracklist));
   }, [vinyl?.id]);
 
-  // Automatically fetch & locally cache streaming links + tracklist if missing for this disc
+  // Automatically fetch & locally cache Apple Music link + tracklist if missing for this disc
   useEffect(() => {
     if (!vinyl || !vinyl.title.trim()) return;
-    const hasLinks = Boolean(
-      vinyl.musicLinks?.netease || vinyl.musicLinks?.qqMusic || vinyl.musicLinks?.appleMusic
-    );
+    const hasApple = Boolean(vinyl.musicLinks?.appleMusic);
     const hasTracks = Boolean(vinyl.tracklist && vinyl.tracklist.length > 0);
-    if ((hasLinks && hasTracks) || autoEnrichedIdsRef.current.has(vinyl.id)) {
+    if ((hasApple && hasTracks) || autoEnrichedIdsRef.current.has(vinyl.id)) {
       return;
     }
     autoEnrichedIdsRef.current.add(vinyl.id);
@@ -155,9 +163,16 @@ export function VinylDetailDrawer({
 
   const albumLogs = logs.filter((l) => l.vinylId === vinyl.id);
 
-  async function enrichMetadataForVinyl(target: VinylRecord, silent = false) {
+  async function enrichMetadataForVinyl(
+    target: VinylRecord,
+    silent = false,
+    databaseTier: DatabaseTier = "top1"
+  ) {
     setIsEnriching(true);
-    if (!silent) setEnrichFeedback(null);
+    if (!silent) {
+      setEnrichFeedback(null);
+      setEnrichTriedTier(databaseTier);
+    }
     try {
       const res = await apiFetch("/api/vinyl/enrich", {
         method: "POST",
@@ -168,11 +183,14 @@ export function VinylDetailDrawer({
           year: target.year,
           isCompilation: isCompilationVinyl(target),
           seriesName: target.seriesName || "",
+          databaseTier,
         }),
       });
       const payload = (await res.json()) as {
         musicLinks?: MusicPlatformLinks;
         tracklist?: TrackItem[];
+        matchedDatabaseLabel?: string;
+        trackSource?: string;
         error?: string;
       };
       if (!res.ok) {
@@ -180,10 +198,22 @@ export function VinylDetailDrawer({
         return;
       }
 
+      const pickLink = (incoming?: string, existing?: string) => {
+        if (!incoming) return existing;
+        const isSearchFallback =
+          incoming.includes("search?term=") ||
+          incoming.includes("/search/m/") ||
+          incoming.includes("/ryqq/search");
+        if (isSearchFallback && existing && !existing.includes("search")) {
+          return existing;
+        }
+        return incoming;
+      };
+
       const nextLinks: MusicPlatformLinks = {
-        netease: payload.musicLinks?.netease || target.musicLinks?.netease,
-        qqMusic: payload.musicLinks?.qqMusic || target.musicLinks?.qqMusic,
-        appleMusic: payload.musicLinks?.appleMusic || target.musicLinks?.appleMusic,
+        netease: pickLink(payload.musicLinks?.netease, target.musicLinks?.netease),
+        qqMusic: pickLink(payload.musicLinks?.qqMusic, target.musicLinks?.qqMusic),
+        appleMusic: pickLink(payload.musicLinks?.appleMusic, target.musicLinks?.appleMusic),
       };
       const nextTracklist =
         Array.isArray(payload.tracklist) && payload.tracklist.length > 0
@@ -200,10 +230,11 @@ export function VinylDetailDrawer({
       );
 
       if (!silent) {
+        const dbName = payload.matchedDatabaseLabel || databaseTier.toUpperCase();
         setEnrichFeedback(
-          nextTracklist.length > 0
-            ? `已匹配 3 大平台链接，并本地缓存 ${nextTracklist.length} 首完整曲目单`
-            : "已更新平台直达链接（暂未检索到完整曲目表，可在编辑中手动补充）"
+          Array.isArray(payload.tracklist) && payload.tracklist.length > 0
+            ? `${dbName} 已匹配并缓存 ${payload.tracklist.length} 首完整曲目单`
+            : `${dbName} 暂未检索到完整曲目表，可点击下方切换 Top 2 / Top 3 数据库重试`
         );
       }
     } catch (err) {
@@ -229,6 +260,12 @@ export function VinylDetailDrawer({
     await onPatchVinyl(vinyl.id, { rating: nextRating }, true);
   }
 
+  async function handleDiscColorChange(nextColorId: string) {
+    if (!vinyl) return;
+    setEditDiscColor(nextColorId);
+    await onPatchVinyl(vinyl.id, { discColor: nextColorId }, true);
+  }
+
   async function handleSaveEdit(e: FormEvent) {
     e.preventDefault();
     if (!vinyl || !editTitle.trim() || !editArtist.trim()) return;
@@ -236,14 +273,6 @@ export function VinylDetailDrawer({
       editIsCompilation || Boolean(editSeriesName.trim()) || isVariousArtists(editArtist);
 
     const parsedTracklist = parseTracklistText(editTracklistText);
-    const nextMusicLinks: MusicPlatformLinks = {
-      netease: editNeteaseUrl.trim() || undefined,
-      qqMusic: editQqUrl.trim() || undefined,
-      appleMusic: editAppleUrl.trim() || undefined,
-    };
-    const hasAnyLink = Boolean(
-      nextMusicLinks.netease || nextMusicLinks.qqMusic || nextMusicLinks.appleMusic
-    );
 
     await onUpdateVinyl({
       ...vinyl,
@@ -255,8 +284,8 @@ export function VinylDetailDrawer({
       format: editFormat.trim(),
       notes: editNotes.trim(),
       rating: editRating,
+      discColor: editDiscColor || DEFAULT_DISC_COLOR_ID,
       coverImage: editCoverImage,
-      musicLinks: hasAnyLink ? nextMusicLinks : undefined,
       tracklist: parsedTracklist.length > 0 ? parsedTracklist : undefined,
       isCompilation: nextIsComp,
       seriesName: editSeriesName.trim() || undefined,
@@ -264,7 +293,59 @@ export function VinylDetailDrawer({
     setIsEditing(false);
   }
 
-  async function handleReplaceWithOfficialCover(inEditForm = false) {
+  async function handleGenerateSearchSummary(target: VinylRecord) {
+    if (!target.title.trim() || isLoadingSummary) return;
+    setIsLoadingSummary(true);
+    setSummaryError(null);
+    try {
+      const res = await apiFetch("/api/vinyl/search-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: target.title,
+          artist: isVariousArtists(target.artist) ? "" : target.artist,
+          year: target.year,
+          label: target.label,
+          genre: target.genre,
+        }),
+      });
+      const payload = (await res.json()) as AlbumSearchSummary & { error?: string };
+      if (!res.ok) {
+        throw new Error(payload.error || "生成站内检索摘要失败，请稍后重试。");
+      }
+      await onPatchVinyl(target.id, { searchSummary: payload }, true);
+    } catch (err) {
+      setSummaryError(
+        err instanceof Error ? err.message : "无法生成站内检索摘要，请检查网络连接。"
+      );
+    } finally {
+      setIsLoadingSummary(false);
+    }
+  }
+
+  function handleCopyDoubaoQuery(target: VinylRecord) {
+    const artistPart = isVariousArtists(target.artist) ? "" : ` - ${target.artist}`;
+    const prompt = `请详细介绍黑胶专辑《${target.title}》${artistPart} 的发行背景、历史评价、压片版本看点与代表曲目。`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(prompt).then(
+        () => {
+          setDoubaoCopiedMsg(
+            `已复制「${target.title}」检索词，前往豆包 App / 网页可直接粘贴搜索`
+          );
+          setTimeout(() => setDoubaoCopiedMsg(null), 4000);
+        },
+        () => {
+          setDoubaoCopiedMsg(`请手动搜索：《${target.title}》${artistPart}`);
+          setTimeout(() => setDoubaoCopiedMsg(null), 4000);
+        }
+      );
+    }
+  }
+
+  async function handleReplaceWithOfficialCover(
+    inEditForm = false,
+    databaseTier: DatabaseTier = "top1"
+  ) {
     if (!vinyl) return;
     const targetTitle = inEditForm ? editTitle.trim() : vinyl.title;
     const targetArtist = inEditForm ? editArtist.trim() : vinyl.artist;
@@ -276,6 +357,7 @@ export function VinylDetailDrawer({
     if (!targetTitle) return;
     setIsRefreshingCover(true);
     setCoverFeedback(null);
+    setCoverTriedTier(databaseTier);
     try {
       const refDataUrl = currentCover?.startsWith("data:image") ? currentCover : undefined;
       const res = await apiFetch("/api/vinyl/official-cover", {
@@ -287,12 +369,14 @@ export function VinylDetailDrawer({
           year: targetYear,
           isCompilation: targetComp,
           seriesName: targetSeries,
+          databaseTier,
           referenceImageBase64: refDataUrl,
         }),
       });
       const payload = (await res.json()) as {
         coverImage?: string;
         source?: string;
+        matchedDatabaseLabel?: string;
         rejectedReason?: string;
         error?: string;
       };
@@ -306,10 +390,11 @@ export function VinylDetailDrawer({
         );
         return;
       }
+      const dbLabel = payload.matchedDatabaseLabel || payload.source || "";
       if (inEditForm) {
         setEditCoverImage(payload.coverImage);
         setCoverFeedback(
-          `已匹配高清官方封面${payload.source ? `（${payload.source}）` : ""}，点击底部「保存修改」生效`
+          `已从 ${dbLabel} 匹配高清官方封面，点击底部「保存修改」生效`
         );
       } else {
         await onPatchVinyl(
@@ -317,9 +402,7 @@ export function VinylDetailDrawer({
           { coverImage: payload.coverImage },
           true
         );
-        setCoverFeedback(
-          `已替换为同版高清官方封面${payload.source ? `（${payload.source}）` : ""}`
-        );
+        setCoverFeedback(`已替换为同版高清官方封面（${dbLabel}）`);
       }
     } catch (err) {
       setCoverFeedback(
@@ -359,18 +442,11 @@ export function VinylDetailDrawer({
     }
   }
 
-  const cleanSearchFallback = encodeURIComponent(
-    `${vinyl.title} ${isVariousArtists(vinyl.artist) ? "" : vinyl.artist}`.trim()
-  );
-  const neteaseLink =
-    vinyl.musicLinks?.netease ||
-    `https://music.163.com/#/search/m/?s=${cleanSearchFallback}&type=10`;
-  const qqMusicLink =
-    vinyl.musicLinks?.qqMusic ||
-    `https://y.qq.com/n/ryqq/search?w=${cleanSearchFallback}&t=album`;
-  const appleMusicLink =
-    vinyl.musicLinks?.appleMusic ||
-    `https://music.apple.com/search?term=${cleanSearchFallback}`;
+  const cleanQueryText = `${vinyl.title} ${isVariousArtists(vinyl.artist) ? "" : vinyl.artist}`.trim();
+  const cleanSearchFallback = encodeURIComponent(cleanQueryText);
+  const appleMusicSearchUrl = `https://music.apple.com/search?term=${cleanSearchFallback}`;
+  const doubaoHomeUrl = "https://www.doubao.com/";
+  const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(`${cleanQueryText} vinyl album`)}`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end bg-black/50 backdrop-blur-xs">
@@ -418,17 +494,17 @@ export function VinylDetailDrawer({
         <div className="p-5 overflow-y-auto flex-1 space-y-6 pb-safe">
           {!isEditing ? (
             <>
-              {/* Album Cover & Core Metadata */}
-              <div className="flex flex-col sm:flex-row gap-4 items-start">
-                <div className="w-36 h-36 shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0]">
-                  <CoverImage
-                    src={vinyl.coverImage}
-                    alt={`${vinyl.title} 封面`}
-                    title={vinyl.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-                <div className="flex-1 min-w-0">
+              {/* Album Cover with Peeking Half-Vinyl Disc & Core Metadata */}
+              <div className="space-y-4">
+                <CoverWithHalfVinyl
+                  coverImage={vinyl.coverImage}
+                  alt={`${vinyl.title} 封面`}
+                  title={vinyl.title}
+                  discColor={vinyl.discColor}
+                  onChangeColor={(nextColor) => void handleDiscColorChange(nextColor)}
+                />
+
+                <div className="min-w-0">
                   <h2 className="font-display text-xl font-bold text-[#111318] leading-snug">
                     {vinyl.title}
                   </h2>
@@ -469,7 +545,13 @@ export function VinylDetailDrawer({
                   )}
 
                   <p className="mt-2 text-xs text-[#5B6270] leading-relaxed tabular-nums">
-                    {[vinyl.genre, vinyl.year, vinyl.label, vinyl.format]
+                    {[
+                      vinyl.genre,
+                      vinyl.year,
+                      vinyl.label,
+                      vinyl.format,
+                      `盘色：${getDiscColorPreset(vinyl.discColor).shortLabel}`,
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </p>
@@ -490,7 +572,7 @@ export function VinylDetailDrawer({
                     />
                     <button
                       type="button"
-                      onClick={() => void handleReplaceWithOfficialCover(false)}
+                      onClick={() => void handleReplaceWithOfficialCover(false, "top1")}
                       disabled={isRefreshingCover}
                       className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -512,7 +594,35 @@ export function VinylDetailDrawer({
                     </button>
                   </div>
                   {coverFeedback && (
-                    <p className="mt-1.5 text-xs text-[#2557D6]">{coverFeedback}</p>
+                    <div className="mt-2 space-y-1.5">
+                      <p className="text-xs text-[#2557D6]">{coverFeedback}</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isRefreshingCover}
+                          onClick={() => void handleReplaceWithOfficialCover(false, "top2")}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                            coverTriedTier === "top2"
+                              ? "border-[#2557D6] bg-[#EEF4FF] text-[#1D46B3]"
+                              : "border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318]"
+                          }`}
+                        >
+                          用 Top 2（Deezer）重匹配
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRefreshingCover}
+                          onClick={() => void handleReplaceWithOfficialCover(false, "top3")}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                            coverTriedTier === "top3"
+                              ? "border-[#2557D6] bg-[#EEF4FF] text-[#1D46B3]"
+                              : "border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318]"
+                          }`}
+                        >
+                          用 Top 3（MusicBrainz 实体库）重匹配
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -555,61 +665,156 @@ export function VinylDetailDrawer({
                 </div>
               </div>
 
-              {/* Streaming Platform Links (NetEase, QQ Music, Apple Music) */}
+              {/* Search Results (Apple Music, Doubao App, Google) + In-app AI Search Summary */}
               <div className="border-t border-[#E2E5EA] pt-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h3 className="text-sm font-semibold text-[#111318] flex items-center gap-1.5">
-                    <Music className="w-4 h-4 text-[#2557D6]" />
-                    <span>音乐平台直达</span>
+                    <Search className="w-4 h-4 text-[#2557D6]" />
+                    <span>专辑全网检索结果</span>
                   </h3>
                   <button
                     type="button"
-                    disabled={isEnriching}
-                    onClick={() => void enrichMetadataForVinyl(vinyl, false)}
+                    disabled={isLoadingSummary}
+                    onClick={() => void handleGenerateSearchSummary(vinyl)}
                     className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isEnriching ? "animate-spin text-[#2557D6]" : ""}`} />
-                    <span>{isEnriching ? "匹配中..." : "匹配链接与歌单"}</span>
+                    {isLoadingSummary ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2557D6]" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5 text-[#2557D6]" />
+                    )}
+                    <span>
+                      {isLoadingSummary
+                        ? "检索摘要生成中..."
+                        : vinyl.searchSummary
+                          ? "刷新站内摘要"
+                          : "生成站内摘要"}
+                    </span>
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <a
-                    href={neteaseLink}
+                    href={appleMusicSearchUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[42px] px-2.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#FEF2F2] hover:border-[#FECACA] text-xs font-medium text-[#111318] flex items-center justify-center gap-1.5 transition-colors"
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#C7D7FE] text-left flex items-center justify-between gap-2 transition-colors"
                   >
-                    <span className="truncate">网易云音乐</span>
-                    <ExternalLink className="w-3 h-3 shrink-0 text-[#DC2626]" />
+                    <div className="min-w-0">
+                      <span className="block text-xs font-semibold text-[#111318] truncate">
+                        Apple Music 搜索结果
+                      </span>
+                      <span className="block text-[10px] text-[#5B6270] truncate">
+                        专辑页 / 曲目与发行信息
+                      </span>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0 text-[#2557D6]" />
                   </a>
+
                   <a
-                    href={qqMusicLink}
+                    href={doubaoHomeUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[42px] px-2.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#ECFDF5] hover:border-[#A7F3D0] text-xs font-medium text-[#111318] flex items-center justify-center gap-1.5 transition-colors"
+                    onClick={() => handleCopyDoubaoQuery(vinyl)}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#F5F3FF] hover:border-[#DDD6FE] text-left flex items-center justify-between gap-2 transition-colors"
                   >
-                    <span className="truncate">QQ 音乐</span>
-                    <ExternalLink className="w-3 h-3 shrink-0 text-[#15803D]" />
+                    <div className="min-w-0">
+                      <span className="block text-xs font-semibold text-[#111318] truncate">
+                        在豆包 App 搜索
+                      </span>
+                      <span className="block text-[10px] text-[#5B6270] truncate">
+                        点击复制专辑检索词直达
+                      </span>
+                    </div>
+                    <Copy className="w-3.5 h-3.5 shrink-0 text-[#6D28D9]" />
                   </a>
+
                   <a
-                    href={appleMusicLink}
+                    href={googleSearchUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[42px] px-2.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#D4E2FC] text-xs font-medium text-[#111318] flex items-center justify-center gap-1.5 transition-colors"
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#F0FDF4] hover:border-[#BBF7D0] text-left flex items-center justify-between gap-2 transition-colors"
                   >
-                    <span className="truncate">Apple Music</span>
-                    <ExternalLink className="w-3 h-3 shrink-0 text-[#2557D6]" />
+                    <div className="min-w-0">
+                      <span className="block text-xs font-semibold text-[#111318] truncate">
+                        Google 搜索结果
+                      </span>
+                      <span className="block text-[10px] text-[#5B6270] truncate">
+                        版本考证 / 乐评与压片史
+                      </span>
+                    </div>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0 text-[#15803D]" />
                   </a>
                 </div>
-                {enrichFeedback && (
-                  <p className="text-xs text-[#2557D6]">{enrichFeedback}</p>
+
+                {doubaoCopiedMsg && (
+                  <p className="text-xs text-[#6D28D9] bg-[#F5F3FF] border border-[#DDD6FE] rounded-lg px-3 py-2">
+                    {doubaoCopiedMsg}
+                  </p>
+                )}
+
+                {summaryError && (
+                  <p className="text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2">
+                    {summaryError}
+                  </p>
+                )}
+
+                {vinyl.searchSummary ? (
+                  <div className="p-3.5 rounded-xl bg-[#F8FAFF] border border-[#D4E2FC] space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#111318] leading-snug">
+                        {vinyl.searchSummary.headline}
+                      </p>
+                      <span className="text-[10px] text-[#2557D6] font-mono shrink-0">
+                        站内检索摘要
+                      </span>
+                    </div>
+                    {vinyl.searchSummary.overview && (
+                      <p className="text-xs text-[#374151] leading-relaxed">
+                        {vinyl.searchSummary.overview}
+                      </p>
+                    )}
+                    {vinyl.searchSummary.pressingNotes && (
+                      <p className="text-xs text-[#5B6270] leading-relaxed">
+                        <span className="font-semibold text-[#111318]">版别与音质：</span>
+                        {vinyl.searchSummary.pressingNotes}
+                      </p>
+                    )}
+                    {vinyl.searchSummary.listeningGuide && (
+                      <p className="text-xs text-[#5B6270] leading-relaxed">
+                        <span className="font-semibold text-[#111318]">聆听切入：</span>
+                        {vinyl.searchSummary.listeningGuide}
+                      </p>
+                    )}
+                    {Array.isArray(vinyl.searchSummary.sources) &&
+                      vinyl.searchSummary.sources.length > 0 && (
+                        <div className="pt-2 border-t border-[#E2E5EA] flex flex-wrap items-center gap-3">
+                          <span className="text-[11px] text-[#8D95A5]">参考入口：</span>
+                          {vinyl.searchSummary.sources.map((src) => (
+                            <a
+                              key={src.name}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] font-medium text-[#2557D6] hover:underline inline-flex items-center gap-1"
+                            >
+                              <span>{src.name}</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#5B6270]">
+                    点击上方「生成站内摘要」可快速汇总该黑胶的发行背景、压片版本看点与聆听指南并缓存在本地。
+                  </p>
                 )}
               </div>
 
               {/* Cached Full Tracklist */}
-              <div className="border-t border-[#E2E5EA] pt-4">
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="border-t border-[#E2E5EA] pt-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h3 className="text-sm font-semibold text-[#111318] flex items-center gap-1.5">
                     <Disc3 className="w-4 h-4 text-[#5B6270]" />
                     <span>
@@ -619,7 +824,50 @@ export function VinylDetailDrawer({
                         : ""}
                     </span>
                   </h3>
+                  <button
+                    type="button"
+                    disabled={isEnriching}
+                    onClick={() => void enrichMetadataForVinyl(vinyl, false, "top1")}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${isEnriching ? "animate-spin text-[#2557D6]" : ""}`}
+                    />
+                    <span>{isEnriching ? "匹配中..." : "匹配完整歌单"}</span>
+                  </button>
                 </div>
+
+                {enrichFeedback && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs text-[#2557D6]">{enrichFeedback}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isEnriching}
+                        onClick={() => void enrichMetadataForVinyl(vinyl, false, "top2")}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          enrichTriedTier === "top2"
+                            ? "border-[#2557D6] bg-[#EEF4FF] text-[#1D46B3]"
+                            : "border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318]"
+                        }`}
+                      >
+                        改用 Top 2（Deezer）查歌单
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isEnriching}
+                        onClick={() => void enrichMetadataForVinyl(vinyl, false, "top3")}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                          enrichTriedTier === "top3"
+                            ? "border-[#2557D6] bg-[#EEF4FF] text-[#1D46B3]"
+                            : "border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318]"
+                        }`}
+                      >
+                        改用 Top 3（MusicBrainz）查歌单
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {vinyl.tracklist && vinyl.tracklist.length > 0 ? (
                   <ol className="rounded-xl border border-[#E2E5EA] bg-[#F9FAFB] divide-y divide-[#E2E5EA] max-h-72 overflow-y-auto">
@@ -650,7 +898,7 @@ export function VinylDetailDrawer({
                   <p className="text-xs text-[#5B6270]">
                     {isEnriching
                       ? "正在自动检索并本地缓存曲目单..."
-                      : "暂未缓存完整歌单，可点击上方「匹配链接与歌单」或在编辑中手动补充。"}
+                      : "暂未缓存完整歌单，可点击上方「匹配完整歌单」或在编辑中手动补充。"}
                   </p>
                 )}
               </div>
@@ -821,6 +1069,11 @@ export function VinylDetailDrawer({
                 <StarRating value={editRating} onChange={setEditRating} size="sm" showText />
               </div>
 
+              <DiscColorSelectorGrid
+                value={editDiscColor}
+                onChange={setEditDiscColor}
+              />
+
               <div>
                 <label className="block text-xs font-medium text-[#5B6270] mb-1">专辑名称 *</label>
                 <input
@@ -905,47 +1158,6 @@ export function VinylDetailDrawer({
                     value={editFormat}
                     onChange={(e) => setEditFormat(e.target.value)}
                     className="w-full min-h-[44px] px-3 py-2 rounded-lg border border-[#E2E5EA] text-sm"
-                  />
-                </div>
-              </div>
-
-              {/* Editable Streaming Links */}
-              <div className="space-y-2.5 pt-1">
-                <p className="text-xs font-semibold text-[#111318]">流媒体平台链接</p>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#5B6270] mb-1">
-                    网易云音乐链接
-                  </label>
-                  <input
-                    type="url"
-                    value={editNeteaseUrl}
-                    onChange={(e) => setEditNeteaseUrl(e.target.value)}
-                    placeholder="https://music.163.com/album?id=..."
-                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#5B6270] mb-1">
-                    QQ 音乐链接
-                  </label>
-                  <input
-                    type="url"
-                    value={editQqUrl}
-                    onChange={(e) => setEditQqUrl(e.target.value)}
-                    placeholder="https://y.qq.com/n/ryqq/albumDetail/..."
-                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-[#5B6270] mb-1">
-                    Apple Music 链接
-                  </label>
-                  <input
-                    type="url"
-                    value={editAppleUrl}
-                    onChange={(e) => setEditAppleUrl(e.target.value)}
-                    placeholder="https://music.apple.com/..."
-                    className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] text-xs"
                   />
                 </div>
               </div>

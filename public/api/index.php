@@ -8,7 +8,7 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Gemini-Api-Key');
+header('Access-Control-Allow-Headers: Content-Type, X-Gemini-Api-Key, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -29,21 +29,44 @@ function sendJson($data, int $status = 200): void {
     exit;
 }
 
-function getHeaderApiKey(): string {
-    if (!empty($_SERVER['HTTP_X_GEMINI_API_KEY'])) {
-        return trim((string) $_SERVER['HTTP_X_GEMINI_API_KEY']);
+function getHeaderValue(string $headerName): string {
+    $serverKey = 'HTTP_' . strtoupper(str_replace('-', '_', $headerName));
+    if (!empty($_SERVER[$serverKey])) {
+        return trim((string) $_SERVER[$serverKey]);
     }
     if (function_exists('getallheaders')) {
         $headers = getallheaders();
         if (is_array($headers)) {
+            $target = strtolower($headerName);
             foreach ($headers as $name => $val) {
-                if (strtolower((string) $name) === 'x-gemini-api-key' && is_string($val)) {
+                if (strtolower((string) $name) === $target && is_string($val)) {
                     return trim($val);
                 }
             }
         }
     }
     return '';
+}
+
+function getHeaderApiKey(): string {
+    return getHeaderValue('x-gemini-api-key');
+}
+
+function getExternalAiConfig(): ?array {
+    $provider = strtolower(getHeaderValue('x-ai-provider'));
+    $apiKey = getHeaderValue('x-ai-api-key');
+    $baseUrl = rtrim(getHeaderValue('x-ai-base-url'), '/');
+    $model = getHeaderValue('x-ai-model');
+
+    if (($provider !== 'openai_compatible' && $provider !== 'anthropic') || $apiKey === '' || $baseUrl === '' || $model === '') {
+        return null;
+    }
+    return [
+        'provider' => $provider,
+        'apiKey' => $apiKey,
+        'baseUrl' => $baseUrl,
+        'model' => $model,
+    ];
 }
 
 function getApiKey(): string {
@@ -63,7 +86,7 @@ function getApiKey(): string {
     }
     if ($key === '' || $key === '在此处替换为你的_GEMINI_API_KEY') {
         sendJson([
-            'error' => 'GEMINI_API_KEY 未配置：请在页面顶部「本地备份」旁的「API 接口」填入你自己的 Gemini API Key，或在空间的 /api/config.php 中配置服务端密钥。'
+            'error' => 'GEMINI_API_KEY 未配置：请在设置页「API 接口」填入你自己的 API Key，或在空间的 /api/config.php 中配置服务端密钥。'
         ], 500);
     }
     return $key;
@@ -256,6 +279,126 @@ function callGeminiWithRetry(string $apiKey, string $model, array $payload, int 
     throw new Exception($friendly, $status);
 }
 
+function parseFlexibleJson(string $rawText): array {
+    $cleaned = trim($rawText);
+    $cleaned = preg_replace('/^```(?:json)?\s*/i', '', $cleaned);
+    $cleaned = preg_replace('/\s*```$/i', '', $cleaned);
+    $cleaned = trim((string) $cleaned);
+    $decoded = json_decode($cleaned, true);
+    if (is_array($decoded)) {
+        return $decoded;
+    }
+    $start = strpos($cleaned, '{');
+    $end = strrpos($cleaned, '}');
+    if ($start !== false && $end !== false && $end > $start) {
+        $slice = substr($cleaned, $start, $end - $start + 1);
+        $decoded2 = json_decode($slice, true);
+        if (is_array($decoded2)) {
+            return $decoded2;
+        }
+    }
+    throw new Exception('AI 返回 JSON 格式解析失败，请点击重试。', 502);
+}
+
+function callExternalAiForJson(array $ext, string $systemInstruction, array $parts, string $schemaExample): array {
+    $fullSystem = $systemInstruction . "\n必须只输出严格合法的纯 JSON 对象，禁止输出 markdown 代码块（```）或多余说明。参考格式：\n" . $schemaExample;
+
+    if ($ext['provider'] === 'anthropic') {
+        $base = rtrim($ext['baseUrl'], '/');
+        $endpoint = substr($base, -9) === '/messages' ? $base : ($base . '/messages');
+        $contentBlocks = [];
+        foreach ($parts as $p) {
+            if (isset($p['text']) && is_string($p['text'])) {
+                $contentBlocks[] = ['type' => 'text', 'text' => $p['text']];
+            } elseif (isset($p['inlineData']['data'])) {
+                $contentBlocks[] = [
+                    'type' => 'image',
+                    'source' => [
+                        'type' => 'base64',
+                        'media_type' => $p['inlineData']['mimeType'] ?? 'image/jpeg',
+                        'data' => $p['inlineData']['data'],
+                    ],
+                ];
+            }
+        }
+        $res = httpPostJson($endpoint, [
+            'Content-Type: application/json',
+            'x-api-key: ' . $ext['apiKey'],
+            'anthropic-version: 2023-06-01',
+        ], [
+            'model' => $ext['model'],
+            'max_tokens' => 4096,
+            'system' => $fullSystem,
+            'messages' => [['role' => 'user', 'content' => $contentBlocks]],
+        ], 45);
+        if ($res['errno'] !== 0 || $res['status'] < 200 || $res['status'] >= 300) {
+            $errJson = json_decode($res['body'], true);
+            $msg = $errJson['error']['message'] ?? ($res['error'] ?: ('Anthropic 接口请求失败 HTTP ' . $res['status']));
+            throw new Exception((string) $msg, $res['status'] >= 400 ? $res['status'] : 502);
+        }
+        $json = json_decode($res['body'], true);
+        $text = '';
+        foreach ($json['content'] ?? [] as $blk) {
+            if (($blk['type'] ?? '') === 'text' && isset($blk['text'])) {
+                $text .= $blk['text'];
+            }
+        }
+        return parseFlexibleJson($text);
+    }
+
+    $base = rtrim($ext['baseUrl'], '/');
+    $endpoint = substr($base, -17) === '/chat/completions' ? $base : ($base . '/chat/completions');
+    $userContent = [];
+    foreach ($parts as $p) {
+        if (isset($p['text']) && is_string($p['text'])) {
+            $userContent[] = ['type' => 'text', 'text' => $p['text']];
+        } elseif (isset($p['inlineData']['data'])) {
+            $mime = $p['inlineData']['mimeType'] ?? 'image/jpeg';
+            $userContent[] = [
+                'type' => 'image_url',
+                'image_url' => ['url' => 'data:' . $mime . ';base64,' . $p['inlineData']['data']],
+            ];
+        }
+    }
+    $body = [
+        'model' => $ext['model'],
+        'messages' => [
+            ['role' => 'system', 'content' => $fullSystem],
+            ['role' => 'user', 'content' => $userContent],
+        ],
+        'temperature' => 0.3,
+        'response_format' => ['type' => 'json_object'],
+    ];
+    $res = httpPostJson($endpoint, [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . $ext['apiKey'],
+    ], $body, 45);
+
+    if ($res['errno'] === 0 && $res['status'] === 400 && strpos($res['body'], 'response_format') !== false) {
+        unset($body['response_format']);
+        $res = httpPostJson($endpoint, [
+            'Content-Type: application/json',
+            'Authorization: Bearer ' . $ext['apiKey'],
+        ], $body, 45);
+    }
+
+    if ($res['errno'] !== 0 || $res['status'] < 200 || $res['status'] >= 300) {
+        $errJson = json_decode($res['body'], true);
+        $msg = $errJson['error']['message'] ?? ($errJson['message'] ?? ($res['error'] ?: ('接口请求失败 HTTP ' . $res['status'])));
+        throw new Exception((string) $msg, $res['status'] >= 400 ? $res['status'] : 502);
+    }
+    $json = json_decode($res['body'], true);
+    $content = $json['choices'][0]['message']['content'] ?? '';
+    if (is_array($content)) {
+        $joined = '';
+        foreach ($content as $item) {
+            if (is_array($item) && isset($item['text'])) $joined .= $item['text'];
+        }
+        $content = $joined;
+    }
+    return parseFlexibleJson((string) $content);
+}
+
 /* ==================== Official Cover Matching Helpers ==================== */
 
 function cleanSearchTerm(?string $value): string {
@@ -366,7 +509,7 @@ function scoreAlbumCandidate(array $query, string $candTitle, string $candArtist
     return $total;
 }
 
-function verifyVisualCoverMatch(string $apiKey, array $referenceImage, array $candidates): array {
+function verifyVisualCoverMatch(string $apiKey, array $referenceImage, array $candidates, ?array $ext = null): array {
     if (empty($candidates)) {
         return ['matched' => null, 'reason' => ''];
     }
@@ -432,25 +575,34 @@ function verifyVisualCoverMatch(string $apiKey, array $referenceImage, array $ca
             ]),
         ];
 
-        $aiRes = callGeminiWithRetry($apiKey, FALLBACK_MODEL_ID, [
-            'systemInstruction' => [
-                'parts' => [['text' => '你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。']]
-            ],
-            'contents' => [['role' => 'user', 'parts' => $parts]],
-            'generationConfig' => [
-                'responseMimeType' => 'application/json',
-                'responseSchema' => [
-                    'type' => 'OBJECT',
-                    'properties' => [
-                        'matchedIndex' => ['type' => 'INTEGER', 'description' => '与用户原图视觉一致的候选图编号（1到N）；若无一致封面则返回 0'],
-                        'reason' => ['type' => 'STRING', 'description' => '简短中文比对结论'],
-                    ],
-                    'required' => ['matchedIndex', 'reason'],
+        if ($ext !== null) {
+            $parsed = callExternalAiForJson(
+                $ext,
+                '你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。',
+                $parts,
+                '{"matchedIndex": 0, "reason": "简短中文比对结论"}'
+            );
+        } else {
+            $aiRes = callGeminiWithRetry($apiKey, FALLBACK_MODEL_ID, [
+                'systemInstruction' => [
+                    'parts' => [['text' => '你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。']]
                 ],
-            ],
-        ]);
+                'contents' => [['role' => 'user', 'parts' => $parts]],
+                'generationConfig' => [
+                    'responseMimeType' => 'application/json',
+                    'responseSchema' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'matchedIndex' => ['type' => 'INTEGER', 'description' => '与用户原图视觉一致的候选图编号（1到N）；若无一致封面则返回 0'],
+                            'reason' => ['type' => 'STRING', 'description' => '简短中文比对结论'],
+                        ],
+                        'required' => ['matchedIndex', 'reason'],
+                    ],
+                ],
+            ]);
 
-        $parsed = parseModelJson($aiRes['text']);
+            $parsed = parseModelJson($aiRes['text']);
+        }
         $idx = (int) ($parsed['matchedIndex'] ?? 0);
         if ($idx >= 1 && $idx <= count($valid)) {
             return [
@@ -470,10 +622,68 @@ function verifyVisualCoverMatch(string $apiKey, array $referenceImage, array $ca
     }
 }
 
-function findOfficialAlbumCover(string $apiKey, array $input): array {
+define('MUSICBRAINZ_UA', 'GrooveLogVinylCollector/1.2 (contact@vinyl.exvita.com)');
+
+function fetchMusicBrainzJson(string $url): ?array {
+    static $lastMbRequestAt = 0.0;
+
+    $elapsedUs = (int) round((microtime(true) - $lastMbRequestAt) * 1000000);
+    if ($lastMbRequestAt > 0 && $elapsedUs < 1100000) {
+        usleep(1100000 - $elapsedUs);
+    }
+
+    for ($attempt = 0; $attempt < 2; $attempt++) {
+        $lastMbRequestAt = microtime(true);
+        $res = httpMultiGet([
+            'mb' => [
+                'url' => $url,
+                'headers' => ['User-Agent: ' . MUSICBRAINZ_UA, 'Accept: application/json'],
+            ],
+        ], 6);
+        $item = $res['mb'] ?? null;
+        if (!$item) {
+            return null;
+        }
+        if ((int) ($item['status'] ?? 0) === 200) {
+            $decoded = json_decode((string) ($item['body'] ?? ''), true);
+            return is_array($decoded) ? $decoded : null;
+        }
+        if ((int) ($item['status'] ?? 0) === 503 && $attempt === 0) {
+            usleep(1200000);
+            continue;
+        }
+        return null;
+    }
+    return null;
+}
+
+function normalizeDatabaseTier($raw): string {
+    if ($raw === 'top2' || $raw === 'top3') {
+        return $raw;
+    }
+    return 'top1';
+}
+
+function getDatabaseTierLabel(string $tier): string {
+    if ($tier === 'top2') return 'Top 2 · Deezer 全球专辑库';
+    if ($tier === 'top3') return 'Top 3 · MusicBrainz 实体档案库';
+    return 'Top 1 · Apple Music / iTunes';
+}
+
+function findOfficialAlbumCover(string $apiKey, array $input, ?array $ext = null): array {
+    $tier = normalizeDatabaseTier($input['databaseTier'] ?? 'top1');
+    $tierLabel = getDatabaseTierLabel($tier);
+
     $title = trim((string) ($input['title'] ?? ''));
     if ($title === '') {
-        return ['coverImage' => '', 'coverUrl' => '', 'source' => '', 'visualVerified' => false];
+        return [
+            'coverImage' => '',
+            'coverUrl' => '',
+            'source' => '',
+            'visualVerified' => false,
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
+        ];
     }
 
     $cleanTitle = cleanSearchTerm($title) ?: $title;
@@ -481,64 +691,155 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
     $cleanArtist = isVariousArtistsQuery($rawArtist) ? '' : cleanSearchTerm($rawArtist);
     $term = trim($cleanTitle . ' ' . $cleanArtist);
     if ($term === '') {
-        return ['coverImage' => '', 'coverUrl' => '', 'source' => '', 'visualVerified' => false];
+        return [
+            'coverImage' => '',
+            'coverUrl' => '',
+            'source' => '',
+            'visualVerified' => false,
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
+        ];
     }
 
     $hasCJK = preg_match('/[\x{3040}-\x{30ff}\x{4e00}-\x{9fff}]/u', $title . ' ' . $rawArtist) === 1;
     $hasRef = !empty($input['referenceImage']['data']);
 
-    $searchReqs = [
-        'itunes_us' => 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'US']),
-        'itunes_gb' => 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'GB']),
-        'deezer' => 'https://api.deezer.com/search/album?' . http_build_query(['q' => $term, 'limit' => 8]),
-    ];
-    if ($hasCJK) {
-        $searchReqs['itunes_jp'] = 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'JP']);
-    }
-
-    $responses = httpMultiGet($searchReqs, 5);
     $dedup = [];
 
-    foreach (['itunes_us', 'itunes_jp', 'itunes_gb'] as $key) {
-        if (!isset($responses[$key]) || $responses[$key]['status'] !== 200) continue;
-        $data = json_decode($responses[$key]['body'], true);
-        foreach ($data['results'] ?? [] as $item) {
-            if (empty($item['artworkUrl100']) || empty($item['collectionName'])) continue;
-            $score = scoreAlbumCandidate($input, (string) $item['collectionName'], (string) ($item['artistName'] ?? ''), (string) ($item['releaseDate'] ?? ''), $hasRef);
-            if ($score <= 0) continue;
-            $hdUrl = preg_replace('/\/\d+x\d+bb\./', '/1000x1000bb.', (string) $item['artworkUrl100']);
-            $previewUrl = preg_replace('/\/\d+x\d+bb\./', '/250x250bb.', (string) $item['artworkUrl100']);
-            if (!isset($dedup[$hdUrl]) || $score > $dedup[$hdUrl]['score']) {
-                $dedup[$hdUrl] = [
-                    'previewUrl' => $previewUrl,
-                    'hdUrl' => $hdUrl,
+    if ($tier === 'top1') {
+        $searchReqs = [
+            'itunes_us' => 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'US']),
+            'itunes_gb' => 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'GB']),
+        ];
+        if ($hasCJK) {
+            $searchReqs['itunes_jp'] = 'https://itunes.apple.com/search?' . http_build_query(['term' => $term, 'entity' => 'album', 'limit' => 8, 'country' => 'JP']);
+        }
+        $responses = httpMultiGet($searchReqs, 5);
+        foreach (['itunes_us', 'itunes_jp', 'itunes_gb'] as $key) {
+            if (!isset($responses[$key]) || $responses[$key]['status'] !== 200) continue;
+            $data = json_decode($responses[$key]['body'], true);
+            foreach ($data['results'] ?? [] as $item) {
+                if (empty($item['artworkUrl100']) || empty($item['collectionName'])) continue;
+                $score = scoreAlbumCandidate($input, (string) $item['collectionName'], (string) ($item['artistName'] ?? ''), (string) ($item['releaseDate'] ?? ''), $hasRef);
+                if ($score <= 0) continue;
+                $hdUrl = preg_replace('/\/\d+x\d+bb\./', '/1000x1000bb.', (string) $item['artworkUrl100']);
+                $previewUrl = preg_replace('/\/\d+x\d+bb\./', '/250x250bb.', (string) $item['artworkUrl100']);
+                if (!isset($dedup[$hdUrl]) || $score > $dedup[$hdUrl]['score']) {
+                    $dedup[$hdUrl] = [
+                        'previewUrl' => $previewUrl,
+                        'hdUrl' => $hdUrl,
+                        'score' => $score,
+                        'source' => 'Apple Music / iTunes',
+                        'title' => (string) $item['collectionName'],
+                        'artist' => (string) ($item['artistName'] ?? ''),
+                    ];
+                }
+            }
+        }
+    } elseif ($tier === 'top2') {
+        $responses = httpMultiGet([
+            'deezer' => 'https://api.deezer.com/search/album?' . http_build_query(['q' => $term, 'limit' => 8]),
+        ], 5);
+        if (isset($responses['deezer']) && $responses['deezer']['status'] === 200) {
+            $data = json_decode($responses['deezer']['body'], true);
+            foreach ($data['data'] ?? [] as $item) {
+                $hdUrl = $item['cover_xl'] ?? ($item['cover_big'] ?? '');
+                $previewUrl = $item['cover_medium'] ?? ($item['cover_big'] ?? $hdUrl);
+                if ($hdUrl === '' || $previewUrl === '' || empty($item['title'])) continue;
+                $candArtist = (string) ($item['artist']['name'] ?? '');
+                $score = scoreAlbumCandidate($input, (string) $item['title'], $candArtist, '', $hasRef);
+                if ($score <= 0) continue;
+                if (!isset($dedup[$hdUrl]) || $score > $dedup[$hdUrl]['score']) {
+                    $dedup[$hdUrl] = [
+                        'previewUrl' => $previewUrl,
+                        'hdUrl' => $hdUrl,
+                        'score' => $score,
+                        'source' => 'Deezer',
+                        'title' => (string) $item['title'],
+                        'artist' => $candArtist,
+                    ];
+                }
+            }
+        }
+    } else {
+        $cleanTitleQ = str_replace('"', '', $cleanTitle);
+        $cleanArtistQ = str_replace('"', '', $cleanArtist);
+        $lucene = $cleanArtistQ !== ''
+            ? "release:\"{$cleanTitleQ}\" AND artist:\"{$cleanArtistQ}\""
+            : "release:\"{$cleanTitleQ}\"";
+
+        $mbData = fetchMusicBrainzJson('https://musicbrainz.org/ws/2/release/?' . http_build_query(['query' => $lucene, 'fmt' => 'json', 'limit' => 8]));
+        $releases = $mbData['releases'] ?? [];
+        if (empty($releases)) {
+            $mbFallback = fetchMusicBrainzJson('https://musicbrainz.org/ws/2/release/?' . http_build_query(['query' => $term, 'fmt' => 'json', 'limit' => 8]));
+            $releases = $mbFallback['releases'] ?? [];
+        }
+
+        $headReqs = [];
+        $mbMeta = [];
+        foreach ($releases as $rel) {
+            if (empty($rel['id']) || empty($rel['title'])) continue;
+            $names = [];
+            foreach ($rel['artist-credit'] ?? [] as $ac) {
+                if (!empty($ac['name'])) $names[] = $ac['name'];
+            }
+            $artistName = implode(' ', $names);
+            $score = scoreAlbumCandidate($input, (string) $rel['title'], $artistName, (string) ($rel['date'] ?? ''), $hasRef);
+            if ($score >= 45 && count($headReqs) < 5) {
+                $rid = (string) $rel['id'];
+                $previewUrl = "https://coverartarchive.org/release/{$rid}/front-250";
+                $headReqs[$rid] = [
+                    'url' => $previewUrl,
+                    'method' => 'HEAD',
+                    'headers' => ['User-Agent: ' . MUSICBRAINZ_UA],
+                ];
+                $mbMeta[$rid] = [
+                    'title' => (string) $rel['title'],
+                    'artist' => $artistName,
                     'score' => $score,
-                    'source' => 'Apple Music / iTunes',
-                    'title' => (string) $item['collectionName'],
-                    'artist' => (string) ($item['artistName'] ?? ''),
+                    'rgId' => (string) ($rel['release-group']['id'] ?? ''),
                 ];
             }
         }
-    }
-
-    if (isset($responses['deezer']) && $responses['deezer']['status'] === 200) {
-        $data = json_decode($responses['deezer']['body'], true);
-        foreach ($data['data'] ?? [] as $item) {
-            $hdUrl = $item['cover_xl'] ?? ($item['cover_big'] ?? '');
-            $previewUrl = $item['cover_medium'] ?? ($item['cover_big'] ?? $hdUrl);
-            if ($hdUrl === '' || $previewUrl === '' || empty($item['title'])) continue;
-            $candArtist = (string) ($item['artist']['name'] ?? '');
-            $score = scoreAlbumCandidate($input, (string) $item['title'], $candArtist, '', $hasRef);
-            if ($score <= 0) continue;
-            if (!isset($dedup[$hdUrl]) || $score > $dedup[$hdUrl]['score']) {
-                $dedup[$hdUrl] = [
-                    'previewUrl' => $previewUrl,
-                    'hdUrl' => $hdUrl,
-                    'score' => $score,
-                    'source' => 'Deezer',
-                    'title' => (string) $item['title'],
-                    'artist' => $candArtist,
-                ];
+        if (!empty($headReqs)) {
+            $heads = httpMultiGet($headReqs, 5);
+            foreach ($heads as $rid => $h) {
+                if ($h['status'] >= 200 && $h['status'] < 300) {
+                    $hdUrl = "https://coverartarchive.org/release/{$rid}/front-1200";
+                    if (!isset($dedup[$hdUrl])) {
+                        $dedup[$hdUrl] = [
+                            'previewUrl' => $h['effectiveUrl'] ?: "https://coverartarchive.org/release/{$rid}/front-250",
+                            'hdUrl' => $hdUrl,
+                            'score' => $mbMeta[$rid]['score'],
+                            'source' => 'MusicBrainz / Cover Art Archive',
+                            'title' => $mbMeta[$rid]['title'],
+                            'artist' => $mbMeta[$rid]['artist'],
+                        ];
+                    }
+                } elseif (!empty($mbMeta[$rid]['rgId'])) {
+                    $rgId = $mbMeta[$rid]['rgId'];
+                    $rgCheck = httpMultiGet([
+                        'rg' => [
+                            'url' => "https://coverartarchive.org/release-group/{$rgId}/front-250",
+                            'method' => 'HEAD',
+                            'headers' => ['User-Agent: ' . MUSICBRAINZ_UA],
+                        ]
+                    ], 4);
+                    $rgH = $rgCheck['rg'] ?? null;
+                    if ($rgH && $rgH['status'] >= 200 && $rgH['status'] < 300) {
+                        $hdUrl = "https://coverartarchive.org/release-group/{$rgId}/front-500";
+                        if (!isset($dedup[$hdUrl])) {
+                            $dedup[$hdUrl] = [
+                                'previewUrl' => $rgH['effectiveUrl'] ?: "https://coverartarchive.org/release-group/{$rgId}/front-250",
+                                'hdUrl' => $hdUrl,
+                                'score' => $mbMeta[$rid]['score'],
+                                'source' => 'MusicBrainz / Cover Art Archive',
+                                'title' => $mbMeta[$rid]['title'],
+                                'artist' => $mbMeta[$rid]['artist'],
+                            ];
+                        }
+                    }
+                }
             }
         }
     }
@@ -548,57 +849,11 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
         return $b['score'] <=> $a['score'];
     });
 
-    // MusicBrainz + Cover Art Archive fallback for vinyl-only editions
-    if (count($pool) < 3 || $hasRef) {
-        $mbRes = httpMultiGet([
-            'mb' => [
-                'url' => 'https://musicbrainz.org/ws/2/release/?' . http_build_query(['query' => $term, 'fmt' => 'json', 'limit' => 6]),
-                'headers' => ['User-Agent: GrooveLog/1.0 (https://groovelog.local)'],
-            ]
-        ], 4);
-        if (isset($mbRes['mb']) && $mbRes['mb']['status'] === 200) {
-            $mbData = json_decode($mbRes['mb']['body'], true);
-            $headReqs = [];
-            $mbMeta = [];
-            foreach ($mbData['releases'] ?? [] as $rel) {
-                if (empty($rel['id']) || empty($rel['title'])) continue;
-                $names = [];
-                foreach ($rel['artist-credit'] ?? [] as $ac) {
-                    if (!empty($ac['name'])) $names[] = $ac['name'];
-                }
-                $artistName = implode(' ', $names);
-                $score = scoreAlbumCandidate($input, (string) $rel['title'], $artistName, (string) ($rel['date'] ?? ''), $hasRef);
-                if ($score >= 60 && count($headReqs) < 3) {
-                    $rid = (string) $rel['id'];
-                    $previewUrl = "https://coverartarchive.org/release/{$rid}/front-250";
-                    $headReqs[$rid] = ['url' => $previewUrl, 'method' => 'HEAD'];
-                    $mbMeta[$rid] = ['title' => (string) $rel['title'], 'artist' => $artistName, 'score' => $score];
-                }
-            }
-            if (!empty($headReqs)) {
-                $heads = httpMultiGet($headReqs, 4);
-                foreach ($heads as $rid => $h) {
-                    if ($h['status'] >= 200 && $h['status'] < 300) {
-                        $hdUrl = "https://coverartarchive.org/release/{$rid}/front-1200";
-                        if (!isset($dedup[$hdUrl])) {
-                            $dedup[$hdUrl] = [
-                                'previewUrl' => $h['effectiveUrl'] ?: "https://coverartarchive.org/release/{$rid}/front-250",
-                                'hdUrl' => $hdUrl,
-                                'score' => $mbMeta[$rid]['score'],
-                                'source' => 'Cover Art Archive',
-                                'title' => $mbMeta[$rid]['title'],
-                                'artist' => $mbMeta[$rid]['artist'],
-                            ];
-                        }
-                    }
-                }
-                $pool = array_values($dedup);
-                usort($pool, function ($a, $b) {
-                    return $b['score'] <=> $a['score'];
-                });
-            }
-        }
-    }
+    $nextTierHint = $tier === 'top1'
+        ? '可点击下方尝试 Top 2（Deezer）或 Top 3（MusicBrainz 实体库）再次匹配。'
+        : ($tier === 'top2'
+            ? '可点击下方尝试 Top 3（MusicBrainz 实体库）再次匹配。'
+            : '已遍历 Top 3 实体档案库，可微调专辑名/艺术家后重试或使用拍摄原图保存。');
 
     if (empty($pool)) {
         return [
@@ -606,7 +861,9 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
             'coverUrl' => '',
             'source' => '',
             'visualVerified' => false,
-            'rejectedReason' => '未检索到匹配的官方专辑封面。',
+            'rejectedReason' => "{$tierLabel} 未检索到匹配的官方专辑封面。{$nextTierHint}",
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
         ];
     }
 
@@ -615,7 +872,7 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
     $visualVerified = false;
 
     if ($hasRef) {
-        $check = verifyVisualCoverMatch($apiKey, $input['referenceImage'], $pool);
+        $check = verifyVisualCoverMatch($apiKey, $input['referenceImage'], $pool, $ext);
         $chosen = $check['matched'];
         $rejectedReason = $check['reason'];
         $visualVerified = ($chosen !== null);
@@ -624,17 +881,20 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
     }
 
     if ($chosen === null) {
+        $reasonPrefix = $rejectedReason !== '' ? $rejectedReason : "{$tierLabel} 检索到的封面与拍摄画面不一致，已拒绝误配替代。";
         return [
             'coverImage' => '',
             'coverUrl' => '',
             'source' => '',
             'visualVerified' => false,
-            'rejectedReason' => $rejectedReason !== '' ? $rejectedReason : '未找到与您拍摄画面一致的高清官方封面，已拒绝使用同名或异版图片替代。',
+            'rejectedReason' => "{$reasonPrefix} {$nextTierHint}",
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
         ];
     }
 
     $imgDownloads = httpMultiGet([
-        'hd' => ['url' => $chosen['hdUrl'], 'headers' => ['Accept: image/*', 'User-Agent: GrooveLog/1.0']],
+        'hd' => ['url' => $chosen['hdUrl'], 'headers' => ['Accept: image/*', 'User-Agent: ' . MUSICBRAINZ_UA]],
     ], 7);
     $hdDataUrl = '';
     $hdRes = $imgDownloads['hd'] ?? null;
@@ -646,7 +906,7 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
     }
     if ($hdDataUrl === '') {
         $prevDownloads = httpMultiGet([
-            'prev' => ['url' => $chosen['previewUrl'], 'headers' => ['Accept: image/*', 'User-Agent: GrooveLog/1.0']],
+            'prev' => ['url' => $chosen['previewUrl'], 'headers' => ['Accept: image/*', 'User-Agent: ' . MUSICBRAINZ_UA]],
         ], 6);
         $prevRes = $prevDownloads['prev'] ?? null;
         if ($prevRes && $prevRes['status'] >= 200 && $prevRes['status'] < 300 && $prevRes['body'] !== '' && strlen($prevRes['body']) <= 2 * 1024 * 1024) {
@@ -662,6 +922,8 @@ function findOfficialAlbumCover(string $apiKey, array $input): array {
         'coverUrl' => $chosen['hdUrl'],
         'source' => $chosen['source'],
         'visualVerified' => $visualVerified,
+        'matchedDatabase' => $tier,
+        'matchedDatabaseLabel' => $tierLabel,
     ];
 }
 
@@ -675,9 +937,17 @@ function formatDurationSeconds(int $totalSeconds): string {
 }
 
 function enrichAlbumMetadata(array $input): array {
+    $tier = normalizeDatabaseTier($input['databaseTier'] ?? 'top1');
+    $tierLabel = getDatabaseTierLabel($tier);
+
     $title = trim((string) ($input['title'] ?? ''));
     if ($title === '') {
-        return ['musicLinks' => new stdClass(), 'tracklist' => []];
+        return [
+            'musicLinks' => new stdClass(),
+            'tracklist' => [],
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
+        ];
     }
 
     $cleanTitle = cleanSearchTerm($title) ?: $title;
@@ -685,193 +955,208 @@ function enrichAlbumMetadata(array $input): array {
     $cleanArtist = isVariousArtistsQuery($rawArtist) ? '' : cleanSearchTerm($rawArtist);
     $term = trim($cleanTitle . ' ' . $cleanArtist);
     if ($term === '') {
-        return ['musicLinks' => new stdClass(), 'tracklist' => []];
+        return [
+            'musicLinks' => new stdClass(),
+            'tracklist' => [],
+            'matchedDatabase' => $tier,
+            'matchedDatabaseLabel' => $tierLabel,
+        ];
     }
 
     $hasCJK = preg_match('/[\x{3040}-\x{30ff}\x{4e00}-\x{9fff}]/u', $title . ' ' . $rawArtist) === 1;
+    $encodedTerm = rawurlencode($term);
+    $appleUrl = 'https://music.apple.com/search?term=' . $encodedTerm;
+    $neteaseUrl = 'https://music.163.com/#/search/m/?s=' . $encodedTerm . '&type=10';
+    $qqFinalUrl = 'https://y.qq.com/n/ryqq/search?w=' . $encodedTerm . '&t=album';
+    $tracklist = [];
+    $trackSource = '';
+    $resolvedYear = null;
+    $resolvedLabel = null;
 
-    $mh = curl_multi_init();
-    $handles = [];
+    if ($tier === 'top1') {
+        $mh = curl_multi_init();
+        $handles = [];
 
-    $itCountries = $hasCJK ? ['CN', 'JP', 'US'] : ['US', 'GB'];
-    foreach ($itCountries as $country) {
-        $url = 'https://itunes.apple.com/search?' . http_build_query([
-            'term' => $term,
-            'entity' => 'album',
-            'limit' => 6,
-            'country' => $country,
-        ]);
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
+        $itCountries = $hasCJK ? ['CN', 'JP', 'US'] : ['US', 'GB'];
+        foreach ($itCountries as $country) {
+            $url = 'https://itunes.apple.com/search?' . http_build_query([
+                'term' => $term,
+                'entity' => 'album',
+                'limit' => 6,
+                'country' => $country,
+            ]);
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 5,
+                CURLOPT_CONNECTTIMEOUT => 4,
+                CURLOPT_HTTPHEADER => ['User-Agent: GrooveLog/1.0'],
+            ]);
+            curl_multi_add_handle($mh, $ch);
+            $handles['it_' . $country] = $ch;
+        }
+
+        $neCh = curl_init('https://music.163.com/api/cloudsearch/pc');
+        curl_setopt_array($neCh, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => http_build_query(['s' => $term, 'type' => '10', 'limit' => '6']),
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 5,
             CURLOPT_CONNECTTIMEOUT => 4,
-            CURLOPT_HTTPHEADER => ['User-Agent: GrooveLog/1.0'],
+            CURLOPT_HTTPHEADER => [
+                'Content-Type: application/x-www-form-urlencoded',
+                'Referer: https://music.163.com/',
+                'User-Agent: Mozilla/5.0',
+            ],
         ]);
-        curl_multi_add_handle($mh, $ch);
-        $handles['it_' . $country] = $ch;
-    }
+        curl_multi_add_handle($mh, $neCh);
+        $handles['netease'] = $neCh;
 
-    // NetEase Cloud Music search
-    $neCh = curl_init('https://music.163.com/api/cloudsearch/pc');
-    curl_setopt_array($neCh, [
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => http_build_query(['s' => $term, 'type' => '10', 'limit' => '6']),
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 5,
-        CURLOPT_CONNECTTIMEOUT => 4,
-        CURLOPT_HTTPHEADER => [
-            'Content-Type: application/x-www-form-urlencoded',
-            'Referer: https://music.163.com/',
-            'User-Agent: Mozilla/5.0',
-        ],
-    ]);
-    curl_multi_add_handle($mh, $neCh);
-    $handles['netease'] = $neCh;
-
-    // QQ Music search
-    $qqUrl = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?' . http_build_query([
-        'p' => 1,
-        'n' => 6,
-        'w' => $term,
-        't' => 8,
-        'format' => 'json',
-    ]);
-    $qqCh = curl_init($qqUrl);
-    curl_setopt_array($qqCh, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 5,
-        CURLOPT_CONNECTTIMEOUT => 4,
-        CURLOPT_HTTPHEADER => [
-            'Referer: https://y.qq.com/',
-            'User-Agent: Mozilla/5.0',
-        ],
-    ]);
-    curl_multi_add_handle($mh, $qqCh);
-    $handles['qq'] = $qqCh;
-
-    $active = null;
-    do {
-        $mrc = curl_multi_exec($mh, $active);
-        if ($active) curl_multi_select($mh, 0.2);
-    } while ($active && $mrc === CURLM_OK);
-
-    $resMap = [];
-    foreach ($handles as $k => $ch) {
-        $resMap[$k] = [
-            'status' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE),
-            'body' => (string) curl_multi_getcontent($ch),
-        ];
-        curl_multi_remove_handle($mh, $ch);
-        curl_close($ch);
-    }
-    curl_multi_close($mh);
-
-    // 1. Pick best iTunes match
-    $bestItunes = null;
-    foreach ($itCountries as $country) {
-        $r = $resMap['it_' . $country] ?? null;
-        if (!$r || $r['status'] !== 200) continue;
-        $data = json_decode($r['body'], true);
-        foreach ($data['results'] ?? [] as $item) {
-            if (empty($item['collectionId']) || empty($item['collectionName'])) continue;
-            $score = scoreAlbumCandidate($input, (string) $item['collectionName'], (string) ($item['artistName'] ?? ''), (string) ($item['releaseDate'] ?? ''), false);
-            if ($score >= 70 && ($bestItunes === null || $score > $bestItunes['score'])) {
-                $bestItunes = [
-                    'id' => (int) $item['collectionId'],
-                    'url' => (string) ($item['collectionViewUrl'] ?? ''),
-                    'score' => $score,
-                ];
-            }
-        }
-    }
-
-    // 2. Pick best NetEase match
-    $neteaseUrl = '';
-    if (($resMap['netease']['status'] ?? 0) === 200) {
-        $neData = json_decode($resMap['netease']['body'], true);
-        $bestNe = null;
-        foreach ($neData['result']['albums'] ?? [] as $album) {
-            if (empty($album['id']) || empty($album['name'])) continue;
-            $year = !empty($album['publishTime']) ? gmdate('Y', (int) ($album['publishTime'] / 1000)) : '';
-            $score = scoreAlbumCandidate($input, (string) $album['name'], (string) ($album['artist']['name'] ?? ''), $year, false);
-            if ($score >= 70 && ($bestNe === null || $score > $bestNe['score'])) {
-                $bestNe = ['id' => (string) $album['id'], 'score' => $score];
-            }
-        }
-        if ($bestNe !== null) {
-            $neteaseUrl = 'https://music.163.com/album?id=' . $bestNe['id'];
-        }
-    }
-
-    // 3. Pick best QQ Music match
-    $qqMid = '';
-    if (($resMap['qq']['status'] ?? 0) === 200) {
-        $qqData = json_decode($resMap['qq']['body'], true);
-        $bestQq = null;
-        foreach ($qqData['data']['album']['list'] ?? [] as $album) {
-            if (empty($album['albumMID']) || empty($album['albumName'])) continue;
-            $score = scoreAlbumCandidate($input, (string) $album['albumName'], (string) ($album['singerName'] ?? ''), (string) ($album['publicTime'] ?? ''), false);
-            if ($score >= 70 && ($bestQq === null || $score > $bestQq['score'])) {
-                $bestQq = ['mid' => (string) $album['albumMID'], 'score' => $score];
-            }
-        }
-        if ($bestQq !== null) {
-            $qqMid = $bestQq['mid'];
-        }
-    }
-
-    // 4. Fetch tracklist from iTunes Lookup, QQ Music album detail, or Deezer
-    $tracklist = [];
-    $detailReqs = [];
-    if ($bestItunes !== null) {
-        $detailReqs['itunes_tracks'] = 'https://itunes.apple.com/lookup?' . http_build_query([
-            'id' => $bestItunes['id'],
-            'entity' => 'song',
-            'limit' => 200,
+        $qqUrl = 'https://c.y.qq.com/soso/fcgi-bin/client_search_cp?' . http_build_query([
+            'p' => 1,
+            'n' => 6,
+            'w' => $term,
+            't' => 8,
+            'format' => 'json',
         ]);
-    }
-    if ($qqMid !== '') {
-        $detailReqs['qq_tracks'] = [
-            'url' => 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=' . rawurlencode($qqMid) . '&format=json',
-            'headers' => ['Referer: https://y.qq.com/', 'User-Agent: Mozilla/5.0'],
-        ];
-    }
-    if (!empty($detailReqs)) {
-        $detailRes = httpMultiGet($detailReqs, 5);
-        if (!empty($detailRes['itunes_tracks']) && $detailRes['itunes_tracks']['status'] === 200) {
-            $itTracks = json_decode($detailRes['itunes_tracks']['body'], true);
-            foreach ($itTracks['results'] ?? [] as $row) {
-                if (($row['wrapperType'] ?? '') === 'track' && !empty($row['trackName'])) {
-                    $tracklist[] = [
-                        'disc' => (int) ($row['discNumber'] ?? 1),
-                        'number' => isset($row['trackNumber']) ? (int) $row['trackNumber'] : (count($tracklist) + 1),
-                        'title' => (string) $row['trackName'],
-                        'duration' => formatDurationSeconds(isset($row['trackTimeMillis']) ? (int) round($row['trackTimeMillis'] / 1000) : 0),
+        $qqCh = curl_init($qqUrl);
+        curl_setopt_array($qqCh, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 5,
+            CURLOPT_CONNECTTIMEOUT => 4,
+            CURLOPT_HTTPHEADER => [
+                'Referer: https://y.qq.com/',
+                'User-Agent: Mozilla/5.0',
+            ],
+        ]);
+        curl_multi_add_handle($mh, $qqCh);
+        $handles['qq'] = $qqCh;
+
+        $active = null;
+        do {
+            $mrc = curl_multi_exec($mh, $active);
+            if ($active) curl_multi_select($mh, 0.2);
+        } while ($active && $mrc === CURLM_OK);
+
+        $resMap = [];
+        foreach ($handles as $k => $ch) {
+            $resMap[$k] = [
+                'status' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE),
+                'body' => (string) curl_multi_getcontent($ch),
+            ];
+            curl_multi_remove_handle($mh, $ch);
+            curl_close($ch);
+        }
+        curl_multi_close($mh);
+
+        $bestItunes = null;
+        foreach ($itCountries as $country) {
+            $r = $resMap['it_' . $country] ?? null;
+            if (!$r || $r['status'] !== 200) continue;
+            $data = json_decode($r['body'], true);
+            foreach ($data['results'] ?? [] as $item) {
+                if (empty($item['collectionId']) || empty($item['collectionName'])) continue;
+                $score = scoreAlbumCandidate($input, (string) $item['collectionName'], (string) ($item['artistName'] ?? ''), (string) ($item['releaseDate'] ?? ''), false);
+                if ($score >= 70 && ($bestItunes === null || $score > $bestItunes['score'])) {
+                    $bestItunes = [
+                        'id' => (int) $item['collectionId'],
+                        'url' => (string) ($item['collectionViewUrl'] ?? ''),
+                        'score' => $score,
                     ];
                 }
             }
         }
-        if (empty($tracklist) && !empty($detailRes['qq_tracks']) && $detailRes['qq_tracks']['status'] === 200) {
-            $qqTracks = json_decode($detailRes['qq_tracks']['body'], true);
-            $idx = 1;
-            foreach ($qqTracks['data']['list'] ?? [] as $row) {
-                if (!empty($row['songname'])) {
-                    $tracklist[] = [
-                        'disc' => (int) ($row['belongCD'] ?? 1),
-                        'number' => $idx++,
-                        'title' => (string) $row['songname'],
-                        'duration' => formatDurationSeconds((int) ($row['interval'] ?? 0)),
-                    ];
+        if ($bestItunes !== null && $bestItunes['url'] !== '') {
+            $appleUrl = $bestItunes['url'];
+        }
+
+        if (($resMap['netease']['status'] ?? 0) === 200) {
+            $neData = json_decode($resMap['netease']['body'], true);
+            $bestNe = null;
+            foreach ($neData['result']['albums'] ?? [] as $album) {
+                if (empty($album['id']) || empty($album['name'])) continue;
+                $year = !empty($album['publishTime']) ? gmdate('Y', (int) ($album['publishTime'] / 1000)) : '';
+                $score = scoreAlbumCandidate($input, (string) $album['name'], (string) ($album['artist']['name'] ?? ''), $year, false);
+                if ($score >= 70 && ($bestNe === null || $score > $bestNe['score'])) {
+                    $bestNe = ['id' => (string) $album['id'], 'score' => $score];
+                }
+            }
+            if ($bestNe !== null) {
+                $neteaseUrl = 'https://music.163.com/album?id=' . $bestNe['id'];
+            }
+        }
+
+        $qqMid = '';
+        if (($resMap['qq']['status'] ?? 0) === 200) {
+            $qqData = json_decode($resMap['qq']['body'], true);
+            $bestQq = null;
+            foreach ($qqData['data']['album']['list'] ?? [] as $album) {
+                if (empty($album['albumMID']) || empty($album['albumName'])) continue;
+                $score = scoreAlbumCandidate($input, (string) $album['albumName'], (string) ($album['singerName'] ?? ''), (string) ($album['publicTime'] ?? ''), false);
+                if ($score >= 70 && ($bestQq === null || $score > $bestQq['score'])) {
+                    $bestQq = ['mid' => (string) $album['albumMID'], 'score' => $score];
+                }
+            }
+            if ($bestQq !== null) {
+                $qqMid = $bestQq['mid'];
+                $qqFinalUrl = 'https://y.qq.com/n/ryqq/albumDetail/' . $qqMid;
+            }
+        }
+
+        $detailReqs = [];
+        if ($bestItunes !== null) {
+            $detailReqs['itunes_tracks'] = 'https://itunes.apple.com/lookup?' . http_build_query([
+                'id' => $bestItunes['id'],
+                'entity' => 'song',
+                'limit' => 200,
+            ]);
+        }
+        if ($qqMid !== '') {
+            $detailReqs['qq_tracks'] = [
+                'url' => 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=' . rawurlencode($qqMid) . '&format=json',
+                'headers' => ['Referer: https://y.qq.com/', 'User-Agent: Mozilla/5.0'],
+            ];
+        }
+        if (!empty($detailReqs)) {
+            $detailRes = httpMultiGet($detailReqs, 5);
+            if (!empty($detailRes['itunes_tracks']) && $detailRes['itunes_tracks']['status'] === 200) {
+                $itTracks = json_decode($detailRes['itunes_tracks']['body'], true);
+                foreach ($itTracks['results'] ?? [] as $row) {
+                    if (($row['wrapperType'] ?? '') === 'track' && !empty($row['trackName'])) {
+                        $tracklist[] = [
+                            'disc' => (int) ($row['discNumber'] ?? 1),
+                            'number' => isset($row['trackNumber']) ? (int) $row['trackNumber'] : (count($tracklist) + 1),
+                            'title' => (string) $row['trackName'],
+                            'duration' => formatDurationSeconds(isset($row['trackTimeMillis']) ? (int) round($row['trackTimeMillis'] / 1000) : 0),
+                        ];
+                    }
+                }
+                if (!empty($tracklist)) {
+                    $trackSource = 'Apple Music / iTunes';
+                }
+            }
+            if (empty($tracklist) && !empty($detailRes['qq_tracks']) && $detailRes['qq_tracks']['status'] === 200) {
+                $qqTracks = json_decode($detailRes['qq_tracks']['body'], true);
+                $idx = 1;
+                foreach ($qqTracks['data']['list'] ?? [] as $row) {
+                    if (!empty($row['songname'])) {
+                        $tracklist[] = [
+                            'disc' => (int) ($row['belongCD'] ?? 1),
+                            'number' => $idx++,
+                            'title' => (string) $row['songname'],
+                            'duration' => formatDurationSeconds((int) ($row['interval'] ?? 0)),
+                        ];
+                    }
+                }
+                if (!empty($tracklist)) {
+                    $trackSource = 'QQ 音乐';
                 }
             }
         }
-    }
-
-    if (empty($tracklist)) {
+    } elseif ($tier === 'top2') {
         $dzSearch = httpMultiGet([
             'dz' => 'https://api.deezer.com/search/album?' . http_build_query(['q' => $term, 'limit' => 5]),
-        ], 4);
+        ], 5);
         if (!empty($dzSearch['dz']) && $dzSearch['dz']['status'] === 200) {
             $dzData = json_decode($dzSearch['dz']['body'], true);
             $bestDz = null;
@@ -885,7 +1170,7 @@ function enrichAlbumMetadata(array $input): array {
             if ($bestDz !== null) {
                 $dzAlbum = httpMultiGet([
                     'album' => 'https://api.deezer.com/album/' . $bestDz['id'],
-                ], 4);
+                ], 5);
                 if (!empty($dzAlbum['album']) && $dzAlbum['album']['status'] === 200) {
                     $albumJson = json_decode($dzAlbum['album']['body'], true);
                     $idx = 1;
@@ -900,30 +1185,91 @@ function enrichAlbumMetadata(array $input): array {
                             $idx++;
                         }
                     }
+                    if (!empty($tracklist)) {
+                        $trackSource = 'Deezer';
+                    }
+                }
+            }
+        }
+    } else {
+        $cleanTitleQ = str_replace('"', '', $cleanTitle);
+        $cleanArtistQ = str_replace('"', '', $cleanArtist);
+        $lucene = $cleanArtistQ !== ''
+            ? "release:\"{$cleanTitleQ}\" AND artist:\"{$cleanArtistQ}\""
+            : "release:\"{$cleanTitleQ}\"";
+
+        $mbData = fetchMusicBrainzJson('https://musicbrainz.org/ws/2/release/?' . http_build_query(['query' => $lucene, 'fmt' => 'json', 'limit' => 6]));
+        $releases = $mbData['releases'] ?? [];
+        if (empty($releases)) {
+            $mbFallback = fetchMusicBrainzJson('https://musicbrainz.org/ws/2/release/?' . http_build_query(['query' => $term, 'fmt' => 'json', 'limit' => 6]));
+            $releases = $mbFallback['releases'] ?? [];
+        }
+
+        if (!empty($releases)) {
+            $bestMb = null;
+            foreach ($releases as $rel) {
+                if (empty($rel['id']) || empty($rel['title'])) continue;
+                $names = [];
+                foreach ($rel['artist-credit'] ?? [] as $ac) {
+                    if (!empty($ac['name'])) $names[] = $ac['name'];
+                }
+                $artistName = implode(' ', $names);
+                $score = scoreAlbumCandidate($input, (string) $rel['title'], $artistName, (string) ($rel['date'] ?? ''), false);
+                if ($score >= 55 && ($bestMb === null || $score > $bestMb['score'])) {
+                    $bestMb = ['id' => (string) $rel['id'], 'score' => $score];
+                }
+            }
+            if ($bestMb !== null) {
+                $detailUrl = 'https://musicbrainz.org/ws/2/release/' . rawurlencode($bestMb['id']) . '?inc=recordings+labels&fmt=json';
+                $detail = fetchMusicBrainzJson($detailUrl);
+                if (is_array($detail)) {
+                    foreach ($detail['media'] ?? [] as $medium) {
+                        $discNum = (int) ($medium['position'] ?? 1);
+                        foreach ($medium['tracks'] ?? [] as $tr) {
+                            if (empty($tr['title'])) continue;
+                            $lenMs = isset($tr['length']) ? (int) $tr['length'] : 0;
+                            $tracklist[] = [
+                                'disc' => $discNum,
+                                'number' => isset($tr['position']) ? (int) $tr['position'] : (count($tracklist) + 1),
+                                'title' => (string) $tr['title'],
+                                'duration' => formatDurationSeconds($lenMs > 0 ? (int) round($lenMs / 1000) : 0),
+                            ];
+                        }
+                    }
+                    if (!empty($detail['date'])) {
+                        $resolvedYear = substr((string) $detail['date'], 0, 4);
+                    }
+                    if (!empty($detail['label-info'][0]['label']['name'])) {
+                        $resolvedLabel = (string) $detail['label-info'][0]['label']['name'];
+                    }
+                    if (!empty($tracklist)) {
+                        $trackSource = 'MusicBrainz';
+                    }
                 }
             }
         }
     }
 
-    $encodedTerm = rawurlencode($term);
-    $appleUrl = ($bestItunes !== null && $bestItunes['url'] !== '')
-        ? $bestItunes['url']
-        : ('https://music.apple.com/search?term=' . $encodedTerm);
-    if ($neteaseUrl === '') {
-        $neteaseUrl = 'https://music.163.com/#/search/m/?s=' . $encodedTerm . '&type=10';
-    }
-    $qqFinalUrl = $qqMid !== ''
-        ? ('https://y.qq.com/n/ryqq/albumDetail/' . $qqMid)
-        : ('https://y.qq.com/n/ryqq/search?w=' . $encodedTerm . '&t=album');
-
-    return [
+    $result = [
         'musicLinks' => [
             'appleMusic' => $appleUrl,
             'netease' => $neteaseUrl,
             'qqMusic' => $qqFinalUrl,
         ],
         'tracklist' => $tracklist,
+        'matchedDatabase' => $tier,
+        'matchedDatabaseLabel' => $tierLabel,
     ];
+    if ($trackSource !== '') {
+        $result['trackSource'] = $trackSource;
+    }
+    if ($resolvedYear !== null && $resolvedYear !== '') {
+        $result['resolvedYear'] = $resolvedYear;
+    }
+    if ($resolvedLabel !== null && $resolvedLabel !== '') {
+        $result['resolvedLabel'] = $resolvedLabel;
+    }
+    return $result;
 }
 
 /* ==================== Route Dispatch ==================== */
@@ -948,11 +1294,26 @@ try {
     }
 
     $headerKey = getHeaderApiKey();
-    $apiKey = getApiKey();
+    $ext = getExternalAiConfig();
+    $apiKey = $ext !== null ? '' : getApiKey();
     $body = getJsonBody();
 
     // 0. Test API Key & Connectivity
     if ($route === '/api/config/test') {
+        if ($ext !== null) {
+            callExternalAiForJson(
+                $ext,
+                '你是连通性测试助手，只输出合法 JSON。',
+                [['text' => '请返回 {"status":"ok"}']],
+                '{"status":"ok"}'
+            );
+            sendJson([
+                'ok' => true,
+                'source' => 'custom_external',
+                'message' => '连接成功：外部接口（' . $ext['model'] . '）验证通过，可正常使用。',
+            ]);
+        }
+
         $probe = httpMultiGet([
             'probe' => [
                 'url' => 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1',
@@ -1004,59 +1365,78 @@ try {
             $promptLines[] = '用户补充提示参考：' . trim($hint);
         }
 
-        $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
-            'systemInstruction' => [
-                'parts' => [['text' => '你是专业黑胶唱片档案管理员。严格按照 responseSchema 输出合法 JSON，禁止在任何字段中输出思考过程、WAIT、markdown 代码块或省略号占位符。']]
-            ],
-            'contents' => [[
-                'role' => 'user',
-                'parts' => [
-                    ['inlineData' => ['mimeType' => $mimeType, 'data' => $imageBase64]],
-                    ['text' => implode("\n", $promptLines)],
-                ],
-            ]],
-            'generationConfig' => [
-                'thinkingConfig' => ['thinkingLevel' => 'LOW'],
-                'responseMimeType' => 'application/json',
-                'responseSchema' => [
-                    'type' => 'OBJECT',
-                    'properties' => [
-                        'title' => ['type' => 'STRING', 'description' => '专辑名称'],
-                        'artist' => ['type' => 'STRING', 'description' => '艺术家或乐队名称，合辑填 Various Artists'],
-                        'year' => ['type' => 'STRING', 'description' => '首版或该版发行年份，如 1959'],
-                        'genre' => ['type' => 'STRING', 'description' => '音乐流派，如 Jazz, City Pop, Rock'],
-                        'label' => ['type' => 'STRING', 'description' => '唱片厂牌，如 Blue Note, Columbia'],
-                        'format' => ['type' => 'STRING', 'description' => '建议黑胶规格，如 12" LP · 33⅓ RPM 或 7" · 45 RPM'],
-                        'isCompilation' => ['type' => 'BOOLEAN', 'description' => '是否为 Various Artists 多人合辑或系列企划唱片'],
-                        'seriesName' => ['type' => 'STRING', 'description' => '所属系列总名称（不含 Vol. 卷号）；非系列合辑留空'],
-                        'moodTags' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '3到5个简短中文风格或听感关键词'],
-                        'keyTracks' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '该专辑最有代表性的2到4首曲目名'],
-                        'summary' => ['type' => 'STRING', 'description' => '1到2句中文专辑简评与识别依据说明'],
-                        'confidence' => ['type' => 'STRING', 'description' => '识别置信度：high、medium 或 low'],
-                    ],
-                    'required' => ['title', 'artist', 'year', 'genre', 'label', 'format', 'isCompilation', 'seriesName', 'moodTags', 'keyTracks', 'summary', 'confidence'],
-                ],
-            ],
-        ]);
+        $partsIdentify = [
+            ['inlineData' => ['mimeType' => $mimeType, 'data' => $imageBase64]],
+            ['text' => implode("\n", $promptLines)],
+        ];
 
-        $parsed = parseModelJson($aiRes['text']);
+        if ($ext !== null) {
+            $parsed = callExternalAiForJson(
+                $ext,
+                '你是专业黑胶唱片档案管理员。严格输出合法纯 JSON，禁止在任何字段中输出思考过程或 markdown 代码块。',
+                $partsIdentify,
+                '{"title":"专辑名","artist":"艺人或Various Artists","year":"1979","genre":"Jazz","label":"厂牌","format":"12\" LP · 33⅓ RPM","isCompilation":false,"seriesName":"","moodTags":["温暖","夜间"],"keyTracks":["Track 1"],"summary":"简短识别说明","confidence":"high"}'
+            );
+        } else {
+            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                'systemInstruction' => [
+                    'parts' => [['text' => '你是专业黑胶唱片档案管理员。严格按照 responseSchema 输出合法 JSON，禁止在任何字段中输出思考过程、WAIT、markdown 代码块或省略号占位符。']]
+                ],
+                'contents' => [[
+                    'role' => 'user',
+                    'parts' => $partsIdentify,
+                ]],
+                'generationConfig' => [
+                    'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                    'responseMimeType' => 'application/json',
+                    'responseSchema' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'title' => ['type' => 'STRING', 'description' => '专辑名称'],
+                            'artist' => ['type' => 'STRING', 'description' => '艺术家或乐队名称，合辑填 Various Artists'],
+                            'year' => ['type' => 'STRING', 'description' => '首版或该版发行年份，如 1959'],
+                            'genre' => ['type' => 'STRING', 'description' => '音乐流派，如 Jazz, City Pop, Rock'],
+                            'label' => ['type' => 'STRING', 'description' => '唱片厂牌，如 Blue Note, Columbia'],
+                            'format' => ['type' => 'STRING', 'description' => '建议黑胶规格，如 12" LP · 33⅓ RPM 或 7" · 45 RPM'],
+                            'isCompilation' => ['type' => 'BOOLEAN', 'description' => '是否为 Various Artists 多人合辑或系列企划唱片'],
+                            'seriesName' => ['type' => 'STRING', 'description' => '所属系列总名称（不含 Vol. 卷号）；非系列合辑留空'],
+                            'moodTags' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '3到5个简短中文风格或听感关键词'],
+                            'keyTracks' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '该专辑最有代表性的2到4首曲目名'],
+                            'summary' => ['type' => 'STRING', 'description' => '1到2句中文专辑简评与识别依据说明'],
+                            'confidence' => ['type' => 'STRING', 'description' => '识别置信度：high、medium 或 low'],
+                        ],
+                        'required' => ['title', 'artist', 'year', 'genre', 'label', 'format', 'isCompilation', 'seriesName', 'moodTags', 'keyTracks', 'summary', 'confidence'],
+                    ],
+                ],
+            ]);
+
+            $parsed = parseModelJson($aiRes['text']);
+        }
         if (hasCorruptedText($parsed['title'] ?? '') || hasCorruptedText($parsed['artist'] ?? '')) {
             sendJson(['error' => '封面识别返回格式异常，请点击重试识别。'], 502);
         }
 
+        $tier = normalizeDatabaseTier($body['databaseTier'] ?? 'top1');
         $enrichInput = [
             'title' => (string) ($parsed['title'] ?? ''),
             'artist' => (string) ($parsed['artist'] ?? ''),
             'year' => (string) ($parsed['year'] ?? ''),
             'isCompilation' => !empty($parsed['isCompilation']),
             'seriesName' => (string) ($parsed['seriesName'] ?? ''),
+            'databaseTier' => $tier,
         ];
 
         $officialCover = findOfficialAlbumCover($apiKey, array_merge($enrichInput, [
             'referenceImage' => ['data' => $imageBase64, 'mimeType' => $mimeType],
-        ]));
+        ]), $ext);
         $enriched = enrichAlbumMetadata($enrichInput);
 
+        if (empty($parsed['year']) && !empty($enriched['resolvedYear'])) {
+            $parsed['year'] = $enriched['resolvedYear'];
+        }
+        if (empty($parsed['label']) && !empty($enriched['resolvedLabel'])) {
+            $parsed['label'] = $enriched['resolvedLabel'];
+        }
         $parsed['musicLinks'] = $enriched['musicLinks'];
         $parsed['tracklist'] = $enriched['tracklist'];
         $parsed['officialCoverImage'] = $officialCover['coverImage'];
@@ -1064,6 +1444,8 @@ try {
         $parsed['officialCoverSource'] = $officialCover['source'];
         $parsed['officialCoverVisualVerified'] = $officialCover['visualVerified'];
         $parsed['officialCoverRejectedReason'] = $officialCover['rejectedReason'] ?? '';
+        $parsed['matchedDatabase'] = $tier;
+        $parsed['matchedDatabaseLabel'] = getDatabaseTierLabel($tier);
 
         sendJson($parsed);
     }
@@ -1089,8 +1471,9 @@ try {
             'year' => trim((string) ($body['year'] ?? '')),
             'isCompilation' => !empty($body['isCompilation']),
             'seriesName' => trim((string) ($body['seriesName'] ?? '')),
+            'databaseTier' => normalizeDatabaseTier($body['databaseTier'] ?? 'top1'),
             'referenceImage' => $refB64 !== '' ? ['data' => $refB64, 'mimeType' => (string) ($body['referenceMimeType'] ?? 'image/jpeg')] : null,
-        ]);
+        ], $ext);
 
         sendJson($official);
     }
@@ -1108,6 +1491,7 @@ try {
             'year' => trim((string) ($body['year'] ?? '')),
             'isCompilation' => !empty($body['isCompilation']),
             'seriesName' => trim((string) ($body['seriesName'] ?? '')),
+            'databaseTier' => normalizeDatabaseTier($body['databaseTier'] ?? 'top1'),
         ]);
 
         sendJson($enriched);
@@ -1139,58 +1523,66 @@ try {
         $lastValidationError = '档案内容生成不完整，请点击刷新重试。';
 
         for ($attempt = 1; $attempt <= 2; $attempt++) {
-            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
-                'systemInstruction' => [
-                    'parts' => [['text' => '你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。']]
-                ],
-                'contents' => [['role' => 'user', 'parts' => [['text' => $promptText]]]],
-                'generationConfig' => [
-                    'thinkingConfig' => ['thinkingLevel' => 'LOW'],
-                    'responseMimeType' => 'application/json',
-                    'responseSchema' => [
-                        'type' => 'OBJECT',
-                        'properties' => [
-                            'name' => ['type' => 'STRING', 'description' => '艺人标准名称，不要包含多余说明'],
-                            'origin' => ['type' => 'STRING', 'description' => '国籍/出身地与身份，例如：美国 · 爵士乐手'],
-                            'birthDate' => ['type' => 'STRING', 'description' => '出生日期（如 1926年5月26日）或乐队成立年份'],
-                            'deathDate' => ['type' => 'STRING', 'description' => '死亡日期（如 1991年9月28日）、在世、或乐队解散年份/活跃中'],
-                            'primaryGenres' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '主要音乐流派列表'],
-                            'biography' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '2到4段完整中文生平故事与音乐风格演变叙述'],
-                            'milestones' => [
-                                'type' => 'ARRAY',
-                                'items' => [
-                                    'type' => 'OBJECT',
-                                    'properties' => [
-                                        'year' => ['type' => 'STRING', 'description' => '年份或时期'],
-                                        'title' => ['type' => 'STRING', 'description' => '事件标题'],
-                                        'description' => ['type' => 'STRING', 'description' => '简短中文经历描述'],
+            try {
+                if ($ext !== null) {
+                    $parsed = callExternalAiForJson(
+                        $ext,
+                        '你是专业音乐史档案编辑。必须严格输出纯 JSON 对象，严禁输出 markdown 代码块或省略号。',
+                        [['text' => $promptText]],
+                        '{"name":"艺人名","origin":"国籍 · 乐手","birthDate":"1926年","deathDate":"在世","primaryGenres":["Jazz"],"biography":["段落1","段落2"],"milestones":[{"year":"1959","title":"标题","description":"描述"}],"discography":[{"title":"专辑名","year":"1959","type":"录音室专辑","description":"亮点"}]}'
+                    );
+                } else {
+                    $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                        'systemInstruction' => [
+                            'parts' => [['text' => '你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。']]
+                        ],
+                        'contents' => [['role' => 'user', 'parts' => [['text' => $promptText]]]],
+                        'generationConfig' => [
+                            'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                            'responseMimeType' => 'application/json',
+                            'responseSchema' => [
+                                'type' => 'OBJECT',
+                                'properties' => [
+                                    'name' => ['type' => 'STRING', 'description' => '艺人标准名称，不要包含多余说明'],
+                                    'origin' => ['type' => 'STRING', 'description' => '国籍/出身地与身份，例如：美国 · 爵士乐手'],
+                                    'birthDate' => ['type' => 'STRING', 'description' => '出生日期（如 1926年5月26日）或乐队成立年份'],
+                                    'deathDate' => ['type' => 'STRING', 'description' => '死亡日期（如 1991年9月28日）、在世、或乐队解散年份/活跃中'],
+                                    'primaryGenres' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '主要音乐流派列表'],
+                                    'biography' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '2到4段完整中文生平故事与音乐风格演变叙述'],
+                                    'milestones' => [
+                                        'type' => 'ARRAY',
+                                        'items' => [
+                                            'type' => 'OBJECT',
+                                            'properties' => [
+                                                'year' => ['type' => 'STRING', 'description' => '年份或时期'],
+                                                'title' => ['type' => 'STRING', 'description' => '事件标题'],
+                                                'description' => ['type' => 'STRING', 'description' => '简短中文经历描述'],
+                                            ],
+                                            'required' => ['year', 'title', 'description'],
+                                        ],
+                                        'description' => '3到6个生涯关键经历节点',
                                     ],
-                                    'required' => ['year', 'title', 'description'],
-                                ],
-                                'description' => '3到6个生涯关键经历节点',
-                            ],
-                            'discography' => [
-                                'type' => 'ARRAY',
-                                'items' => [
-                                    'type' => 'OBJECT',
-                                    'properties' => [
-                                        'title' => ['type' => 'STRING', 'description' => '专辑或唱片名称'],
-                                        'year' => ['type' => 'STRING', 'description' => '发行年份'],
-                                        'type' => ['type' => 'STRING', 'description' => '专辑类型：录音室专辑、现场专辑 或 经典精选'],
-                                        'description' => ['type' => 'STRING', 'description' => '一句中文专辑亮点与收碟理由'],
+                                    'discography' => [
+                                        'type' => 'ARRAY',
+                                        'items' => [
+                                            'type' => 'OBJECT',
+                                            'properties' => [
+                                                'title' => ['type' => 'STRING', 'description' => '专辑或唱片名称'],
+                                                'year' => ['type' => 'STRING', 'description' => '发行年份'],
+                                                'type' => ['type' => 'STRING', 'description' => '专辑类型：录音室专辑、现场专辑 或 经典精选'],
+                                                'description' => ['type' => 'STRING', 'description' => '一句中文专辑亮点与收碟理由'],
+                                            ],
+                                            'required' => ['title', 'year', 'type', 'description'],
+                                        ],
+                                        'description' => '按发行年份升序排列的核心唱片清单',
                                     ],
-                                    'required' => ['title', 'year', 'type', 'description'],
                                 ],
-                                'description' => '按发行年份升序排列的核心唱片清单',
+                                'required' => ['name', 'origin', 'birthDate', 'deathDate', 'primaryGenres', 'biography', 'milestones', 'discography'],
                             ],
                         ],
-                        'required' => ['name', 'origin', 'birthDate', 'deathDate', 'primaryGenres', 'biography', 'milestones', 'discography'],
-                    ],
-                ],
-            ]);
-
-            try {
-                $parsed = parseModelJson($aiRes['text']);
+                    ]);
+                    $parsed = parseModelJson($aiRes['text']);
+                }
                 $bio = array_values(array_filter($parsed['biography'] ?? [], function ($p) {
                     return is_string($p) && trim($p) !== '';
                 }));
@@ -1276,44 +1668,52 @@ try {
         $lastError = '系列档案生成不完整，请重试。';
 
         for ($attempt = 1; $attempt <= 2; $attempt++) {
-            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
-                'systemInstruction' => [
-                    'parts' => [['text' => '你是专业黑胶合辑系列档案编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT、Do NOT 或 markdown 代码块。']]
-                ],
-                'contents' => [['role' => 'user', 'parts' => $parts]],
-                'generationConfig' => [
-                    'thinkingConfig' => ['thinkingLevel' => 'LOW'],
-                    'responseMimeType' => 'application/json',
-                    'responseSchema' => [
-                        'type' => 'OBJECT',
-                        'properties' => [
-                            'seriesName' => ['type' => 'STRING', 'description' => '合辑系列总名称'],
-                            'curatorOrLabel' => ['type' => 'STRING', 'description' => '发行厂牌或策划机构，如 Light in the Attic / Late Night Tales'],
-                            'eraAndStyle' => ['type' => 'STRING', 'description' => '涵盖年代与核心音乐风格，如 1976–1986 · Japanese City Pop'],
-                            'overview' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '2到3段中文系列背景与收藏价值介绍'],
-                            'volumes' => [
-                                'type' => 'ARRAY',
-                                'items' => [
-                                    'type' => 'OBJECT',
-                                    'properties' => [
-                                        'volumeNumber' => ['type' => 'STRING', 'description' => '卷号或编号，如 Vol. 1、Part 2、2018版'],
-                                        'title' => ['type' => 'STRING', 'description' => '该卷完整官方专辑名称'],
-                                        'year' => ['type' => 'STRING', 'description' => '发行年份'],
-                                        'subtitle' => ['type' => 'STRING', 'description' => '编选人（如 DJ/策展人）或分卷副标题'],
-                                        'highlights' => ['type' => 'STRING', 'description' => '一句中文选曲亮点或收录价值说明'],
+            try {
+                if ($ext !== null) {
+                    $parsed = callExternalAiForJson(
+                        $ext,
+                        '你是专业黑胶合辑系列档案编辑。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。',
+                        $parts,
+                        '{"seriesName":"系列总名","curatorOrLabel":"厂牌","eraAndStyle":"年代与风格","overview":["介绍1","介绍2"],"volumes":[{"volumeNumber":"Vol. 1","title":"专辑名","year":"2018","subtitle":"副标题","highlights":"亮点"}]}'
+                    );
+                } else {
+                    $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                        'systemInstruction' => [
+                            'parts' => [['text' => '你是专业黑胶合辑系列档案编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT、Do NOT 或 markdown 代码块。']]
+                        ],
+                        'contents' => [['role' => 'user', 'parts' => $parts]],
+                        'generationConfig' => [
+                            'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                            'responseMimeType' => 'application/json',
+                            'responseSchema' => [
+                                'type' => 'OBJECT',
+                                'properties' => [
+                                    'seriesName' => ['type' => 'STRING', 'description' => '合辑系列总名称'],
+                                    'curatorOrLabel' => ['type' => 'STRING', 'description' => '发行厂牌或策划机构，如 Light in the Attic / Late Night Tales'],
+                                    'eraAndStyle' => ['type' => 'STRING', 'description' => '涵盖年代与核心音乐风格，如 1976–1986 · Japanese City Pop'],
+                                    'overview' => ['type' => 'ARRAY', 'items' => ['type' => 'STRING'], 'description' => '2到3段中文系列背景与收藏价值介绍'],
+                                    'volumes' => [
+                                        'type' => 'ARRAY',
+                                        'items' => [
+                                            'type' => 'OBJECT',
+                                            'properties' => [
+                                                'volumeNumber' => ['type' => 'STRING', 'description' => '卷号或编号，如 Vol. 1、Part 2、2018版'],
+                                                'title' => ['type' => 'STRING', 'description' => '该卷完整官方专辑名称'],
+                                                'year' => ['type' => 'STRING', 'description' => '发行年份'],
+                                                'subtitle' => ['type' => 'STRING', 'description' => '编选人（如 DJ/策展人）或分卷副标题'],
+                                                'highlights' => ['type' => 'STRING', 'description' => '一句中文选曲亮点或收录价值说明'],
+                                            ],
+                                            'required' => ['volumeNumber', 'title', 'year', 'subtitle', 'highlights'],
+                                        ],
+                                        'description' => '按顺序排列的该系列完整发行清单',
                                     ],
-                                    'required' => ['volumeNumber', 'title', 'year', 'subtitle', 'highlights'],
                                 ],
-                                'description' => '按顺序排列的该系列完整发行清单',
+                                'required' => ['seriesName', 'curatorOrLabel', 'eraAndStyle', 'overview', 'volumes'],
                             ],
                         ],
-                        'required' => ['seriesName', 'curatorOrLabel', 'eraAndStyle', 'overview', 'volumes'],
-                    ],
-                ],
-            ]);
-
-            try {
-                $parsed = parseModelJson($aiRes['text']);
+                    ]);
+                    $parsed = parseModelJson($aiRes['text']);
+                }
                 $overview = array_values(array_filter($parsed['overview'] ?? [], function ($p) {
                     return is_string($p) && trim($p) !== '';
                 }));
@@ -1386,6 +1786,16 @@ try {
             implode("\n", $summaryLines),
         ]);
 
+        if ($ext !== null) {
+            $parsedRec = callExternalAiForJson(
+                $ext,
+                '你是黑胶唱片选碟顾问。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。',
+                [['text' => $promptText]],
+                '{"tasteInsight":"2句品味总结","recommendations":[{"title":"专辑名","artist":"艺人","year":"1978","genre":"Jazz","label":"厂牌","inspiredBy":"与《...》相似","reason":"推荐理由","keyTracks":["曲目1","曲目2"]}]}'
+            );
+            sendJson($parsedRec);
+        }
+
         $aiRes = callGeminiWithRetry($apiKey, RECOMMEND_MODEL_ID, [
             'systemInstruction' => [
                 'parts' => [['text' => '你是黑胶唱片选碟顾问。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT 或 markdown 代码块。']]
@@ -1422,6 +1832,92 @@ try {
         ]);
 
         sendJson(parseModelJson($aiRes['text']));
+    }
+
+    // 4. Album Search Summary
+    if ($route === '/api/vinyl/search-summary') {
+        $title = trim((string) ($body['title'] ?? ''));
+        if ($title === '') {
+            sendJson(['error' => '请先提供专辑名称。'], 400);
+        }
+        $artist = trim((string) ($body['artist'] ?? ''));
+        $year = trim((string) ($body['year'] ?? ''));
+        $label = trim((string) ($body['label'] ?? ''));
+        $genre = trim((string) ($body['genre'] ?? ''));
+
+        $searchQuery = trim($title . ' ' . $artist);
+        $encoded = rawurlencode($searchQuery);
+        $sources = [
+            ['name' => 'Apple Music', 'url' => 'https://music.apple.com/search?term=' . $encoded],
+            ['name' => 'Google 搜索', 'url' => 'https://www.google.com/search?q=' . rawurlencode($searchQuery . ' vinyl album')],
+        ];
+
+        $itunesHint = '';
+        $itRes = httpMultiGet([
+            'it' => 'https://itunes.apple.com/search?' . http_build_query(['term' => $searchQuery, 'entity' => 'album', 'limit' => 3]),
+        ], 4);
+        if (!empty($itRes['it']) && $itRes['it']['status'] === 200) {
+            $itData = json_decode($itRes['it']['body'], true);
+            $first = $itData['results'][0] ?? null;
+            if (is_array($first)) {
+                if (!empty($first['collectionViewUrl'])) {
+                    $sources[0]['url'] = (string) $first['collectionViewUrl'];
+                }
+                $relDate = !empty($first['releaseDate']) ? substr((string) $first['releaseDate'], 0, 10) : ($year ?: '未知');
+                $itunesHint = 'Apple Music 收录线索：《' . ($first['collectionName'] ?? $title) . '》 / ' . ($first['artistName'] ?? $artist) . '，发行日 ' . $relDate . '，流派 ' . ($first['primaryGenreName'] ?? ($genre ?: '未知')) . '，共 ' . ($first['trackCount'] ?? '若干') . ' 首。';
+            }
+        }
+
+        $promptText = implode("\n", array_filter([
+            "请为黑胶藏家整理专辑《{$title}》（艺人：" . ($artist ?: '未知') . ($year !== '' ? "，年份：{$year}" : '') . ($label !== '' ? "，厂牌：{$label}" : '') . ($genre !== '' ? "，流派：{$genre}" : '') . "）的「全网检索综合摘要」。",
+            $itunesHint,
+            '要求用简洁精准的中文输出以下 4 个字段（纯 JSON）：',
+            '1. headline: 一句话专辑核心定位（15~28字）。',
+            '2. overview: 2~3句发行背景、制作阵容或音乐风格历史评价（尽量具体真实）。',
+            '3. pressingNotes: 1~2句黑胶压制版本、声音质感或收藏看点。',
+            '4. listeningGuide: 1句适合搭配的聆听氛围、切入曲目或听感提示。',
+        ]));
+
+        if ($ext !== null) {
+            $parsed = callExternalAiForJson(
+                $ext,
+                '你是黑胶唱片百科与检索编辑。严格输出合法纯 JSON，禁止输出 markdown 代码块。',
+                [['text' => $promptText]],
+                '{"headline":"一句话定位","overview":"2到3句发行背景","pressingNotes":"压片与音质特点","listeningGuide":"聆听建议"}'
+            );
+        } else {
+            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                'systemInstruction' => [
+                    'parts' => [['text' => '你是黑胶唱片百科与检索编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程或 markdown 代码块。']]
+                ],
+                'contents' => [['role' => 'user', 'parts' => [['text' => $promptText]]]],
+                'generationConfig' => [
+                    'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                    'responseMimeType' => 'application/json',
+                    'responseSchema' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'headline' => ['type' => 'STRING'],
+                            'overview' => ['type' => 'STRING'],
+                            'pressingNotes' => ['type' => 'STRING'],
+                            'listeningGuide' => ['type' => 'STRING'],
+                        ],
+                        'required' => ['headline', 'overview', 'pressingNotes', 'listeningGuide'],
+                    ],
+                ],
+            ]);
+            $parsed = parseModelJson($aiRes['text']);
+        }
+
+        sendJson([
+            'headline' => (string) ($parsed['headline'] ?? ($title . ' 专辑概览')),
+            'overview' => (string) ($parsed['overview'] ?? ''),
+            'pressingNotes' => (string) ($parsed['pressingNotes'] ?? ''),
+            'listeningGuide' => (string) ($parsed['listeningGuide'] ?? ''),
+            'searchQuery' => $searchQuery,
+            'sources' => $sources,
+            'generatedAt' => (int) round(microtime(true) * 1000),
+        ]);
     }
 
     sendJson(['error' => 'Not found'], 404);

@@ -1,5 +1,7 @@
 export type NavTab = "shelf" | "artists" | "stats" | "discover" | "settings";
 
+export type DatabaseTier = "top1" | "top2" | "top3";
+
 export interface TrackItem {
   disc?: number;
   number?: number;
@@ -11,6 +13,21 @@ export interface MusicPlatformLinks {
   appleMusic?: string;
   netease?: string;
   qqMusic?: string;
+}
+
+export interface AlbumSearchSource {
+  name: string;
+  url: string;
+}
+
+export interface AlbumSearchSummary {
+  headline: string;
+  overview: string;
+  pressingNotes: string;
+  listeningGuide: string;
+  searchQuery: string;
+  sources: AlbumSearchSource[];
+  generatedAt: number;
 }
 
 export interface VinylRecord {
@@ -25,12 +42,14 @@ export interface VinylRecord {
   keyTracks: string[];
   tracklist?: TrackItem[];
   musicLinks?: MusicPlatformLinks;
+  searchSummary?: AlbumSearchSummary;
   coverImage: string;
   playCount: number;
   lastPlayedAt: number | null;
   createdAt: number;
   notes: string;
   rating?: number;
+  discColor?: string;
   isCompilation?: boolean;
   seriesName?: string;
 }
@@ -125,6 +144,8 @@ export interface IdentifiedAlbum {
   officialCoverSource?: string;
   officialCoverVisualVerified?: boolean;
   officialCoverRejectedReason?: string;
+  matchedDatabase?: DatabaseTier;
+  matchedDatabaseLabel?: string;
 }
 
 export interface AlbumRecommendation {

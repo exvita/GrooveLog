@@ -32,8 +32,8 @@ interface VinylShelfViewProps {
   onDeleteVinyl: (vinylId: string) => Promise<void>;
   onSelectArtist: (artistName: string) => void;
   onSelectSeries: (target: SeriesTarget) => void;
-  onOpenAlbumCapture: () => void;
-  onDirectCameraFile: (file: File) => void;
+  onOpenManualCapture: () => void;
+  onDirectImageFile: (file: File) => void;
   onLoadSampleCollection: () => void;
   onOpenSettings: () => void;
 }
@@ -83,8 +83,8 @@ export function VinylShelfView({
   onDeleteVinyl,
   onSelectArtist,
   onSelectSeries,
-  onOpenAlbumCapture,
-  onDirectCameraFile,
+  onOpenManualCapture,
+  onDirectImageFile,
   onLoadSampleCollection,
   onOpenSettings,
 }: VinylShelfViewProps) {
@@ -97,6 +97,7 @@ export function VinylShelfView({
   const [spinningId, setSpinningId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const emptyCameraInputRef = useRef<HTMLInputElement>(null);
+  const emptyAlbumInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     try {
@@ -208,10 +209,10 @@ export function VinylShelfView({
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function handleEmptyCameraChange(e: ChangeEvent<HTMLInputElement>) {
+  function handleEmptyFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (file) onDirectCameraFile(file);
+    if (file) onDirectImageFile(file);
   }
 
   function renderArtistOrSeriesLink(vinyl: VinylRecord, compact = false) {
@@ -267,7 +268,14 @@ export function VinylShelfView({
           type="file"
           accept="image/*"
           capture="environment"
-          onChange={handleEmptyCameraChange}
+          onChange={handleEmptyFileChange}
+          className="hidden"
+        />
+        <input
+          ref={emptyAlbumInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleEmptyFileChange}
           className="hidden"
         />
         <div className="bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
@@ -289,11 +297,18 @@ export function VinylShelfView({
               </button>
               <button
                 type="button"
-                onClick={onOpenAlbumCapture}
+                onClick={() => emptyAlbumInputRef.current?.click()}
                 className="min-h-[44px] px-4 py-2.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#111318] text-sm font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <ImagePlus className="w-4 h-4 text-[#5B6270]" />
-                <span>从相册 / 手动录入</span>
+                <span>从相册选图</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenManualCapture}
+                className="min-h-[44px] px-3.5 py-2.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[#5B6270] hover:text-[#111318] text-sm font-medium transition-colors cursor-pointer"
+              >
+                手动录入
               </button>
               <button
                 type="button"

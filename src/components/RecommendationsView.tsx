@@ -93,19 +93,17 @@ export function RecommendationsView({
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={isLoading || vinyls.length === 0}
-          onClick={handleGenerateRecommendations}
-          className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
-        >
-          {isLoading ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
+        {recommendationBundle && (
+          <button
+            type="button"
+            disabled={isLoading || vinyls.length === 0}
+            onClick={handleGenerateRecommendations}
+            className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+          >
             <Sparkles className="w-4 h-4" />
-          )}
-          <span>{recommendationBundle ? "换一批风格推荐" : "基于聆听记录生成推荐"}</span>
-        </button>
+            <span>{isLoading ? "正在分析推荐..." : "换一批风格推荐"}</span>
+          </button>
+        )}
       </div>
 
       {errorMsg && (

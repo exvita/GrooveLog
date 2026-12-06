@@ -22,6 +22,160 @@ function getRequestApiKey(req?: Request): string {
   return headerKey || process.env.GEMINI_API_KEY || "";
 }
 
+interface ExternalAiConfig {
+  provider: "openai_compatible" | "anthropic";
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+function getExternalAiConfig(req?: Request): ExternalAiConfig | null {
+  const provider = req?.header("x-ai-provider")?.trim();
+  const apiKey = req?.header("x-ai-api-key")?.trim();
+  const baseUrl = req?.header("x-ai-base-url")?.trim().replace(/\/+$/, "");
+  const model = req?.header("x-ai-model")?.trim();
+  if (
+    (provider === "openai_compatible" || provider === "anthropic") &&
+    apiKey &&
+    baseUrl &&
+    model
+  ) {
+    return { provider, baseUrl, model, apiKey };
+  }
+  return null;
+}
+
+type AiPartInput =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+async function callExternalAiForJson<T>(
+  ext: ExternalAiConfig,
+  opts: {
+    systemInstruction: string;
+    parts: AiPartInput[];
+    schemaExample: string;
+  }
+): Promise<T> {
+  const jsonRules = `${opts.systemInstruction}\n你必须仅返回纯 JSON 对象（不要 markdown 代码块、不要多余说明），严格包含以下字段结构：\n${opts.schemaExample}`;
+
+  if (ext.provider === "openai_compatible") {
+    const contentBlocks: Array<
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string } }
+    > = opts.parts.map((p) => {
+      if ("text" in p) {
+        return { type: "text", text: p.text };
+      }
+      return {
+        type: "image_url",
+        image_url: {
+          url: `data:${p.inlineData.mimeType || "image/jpeg"};base64,${p.inlineData.data}`,
+        },
+      };
+    });
+
+    const endpoint = `${ext.baseUrl.replace(/\/chat\/completions$/i, "")}/chat/completions`;
+    const makeRequest = async (useResponseFormat: boolean) => {
+      const payload: Record<string, unknown> = {
+        model: ext.model,
+        messages: [
+          { role: "system", content: jsonRules },
+          { role: "user", content: contentBlocks },
+        ],
+        temperature: 0.3,
+      };
+      if (useResponseFormat) {
+        payload.response_format = { type: "json_object" };
+      }
+      return fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ext.apiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(45000),
+      });
+    };
+
+    let res = await makeRequest(true);
+    if (res.status === 400) {
+      const errTxt = await res.text();
+      if (/response_format|json_object/i.test(errTxt)) {
+        res = await makeRequest(false);
+      } else {
+        throw new Error(`外部接口错误（HTTP ${res.status}）：${errTxt.slice(0, 260)}`);
+      }
+    }
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`外部接口请求失败（HTTP ${res.status}）：${errTxt.slice(0, 260)}`);
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
+    };
+    const rawContent = data.choices?.[0]?.message?.content;
+    const text =
+      typeof rawContent === "string"
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.map((c) => c.text || "").join("")
+          : "{}";
+    return parseModelJson<T>(text);
+  }
+
+  // Anthropic Messages API
+  const anthropicBlocks: Array<
+    | { type: "text"; text: string }
+    | {
+        type: "image";
+        source: { type: "base64"; media_type: string; data: string };
+      }
+  > = opts.parts.map((p) => {
+    if ("text" in p) {
+      return { type: "text", text: p.text };
+    }
+    return {
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: p.inlineData.mimeType || "image/jpeg",
+        data: p.inlineData.data,
+      },
+    };
+  });
+
+  const endpoint = `${ext.baseUrl.replace(/\/messages$/i, "")}/messages`;
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": ext.apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: ext.model,
+      max_tokens: 4096,
+      system: jsonRules,
+      messages: [{ role: "user", content: anthropicBlocks }],
+    }),
+    signal: AbortSignal.timeout(45000),
+  });
+  if (!res.ok) {
+    const errTxt = await res.text();
+    throw new Error(`Claude 接口请求失败（HTTP ${res.status}）：${errTxt.slice(0, 260)}`);
+  }
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  const text = (data.content || [])
+    .filter((b) => b.type === "text" && b.text)
+    .map((b) => b.text)
+    .join("");
+  return parseModelJson<T>(text);
+}
+
 function getGeminiClient(reqOrKey?: Request | string): GoogleGenAI {
   const apiKey =
     typeof reqOrKey === "string"
@@ -29,7 +183,7 @@ function getGeminiClient(reqOrKey?: Request | string): GoogleGenAI {
       : getRequestApiKey(reqOrKey);
   if (!apiKey) {
     throw new Error(
-      "未配置 GEMINI_API_KEY：请点击页面顶部「本地备份」旁的「API 接口」填入你自己的 Gemini API Key，或联系站长在服务端配置。"
+      "未配置 GEMINI_API_KEY：请点击设置页面「API 接口」填入自己的密钥，或切换国内/国外主流 API 接口。"
     );
   }
   return new GoogleGenAI({
@@ -143,12 +297,26 @@ function extractApiError(err: unknown): { status: number; message: string } {
   };
 }
 
+type DatabaseTier = "top1" | "top2" | "top3";
+
+const DATABASE_TIER_LABELS: Record<DatabaseTier, string> = {
+  top1: "Top 1 · Apple Music / iTunes",
+  top2: "Top 2 · Deezer 全球专辑库",
+  top3: "Top 3 · MusicBrainz 实体档案库",
+};
+
+function normalizeDatabaseTier(raw: unknown): DatabaseTier {
+  if (raw === "top2" || raw === "top3") return raw;
+  return "top1";
+}
+
 interface CoverSearchInput {
   title: string;
   artist?: string;
   year?: string;
   isCompilation?: boolean;
   seriesName?: string;
+  databaseTier?: DatabaseTier;
   referenceImage?: {
     data: string;
     mimeType: string;
@@ -170,6 +338,8 @@ interface OfficialCoverResult {
   source: string;
   visualVerified: boolean;
   rejectedReason?: string;
+  matchedDatabase: DatabaseTier;
+  matchedDatabaseLabel: string;
 }
 
 function cleanSearchTerm(value: string | undefined): string {
@@ -431,6 +601,40 @@ async function searchDeezerCovers(
   }
 }
 
+const MUSICBRAINZ_UA = "GrooveLogVinylCollector/1.2 (contact@vinyl.exvita.com)";
+let mbQueuePromise: Promise<void> = Promise.resolve();
+let lastMbAt = 0;
+
+async function fetchMusicBrainzJson<T>(url: string): Promise<T | null> {
+  let result: T | null = null;
+  mbQueuePromise = mbQueuePromise
+    .then(async () => {
+      const waitMs = Math.max(0, 1100 - (Date.now() - lastMbAt));
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        lastMbAt = Date.now();
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(5500),
+          headers: { "User-Agent": MUSICBRAINZ_UA, Accept: "application/json" },
+        });
+        if (res.ok) {
+          result = (await res.json()) as T;
+          return;
+        }
+        if (res.status === 503 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        return;
+      }
+    })
+    .catch(() => {});
+  await mbQueuePromise;
+  return result;
+}
+
 async function searchMusicBrainzCovers(
   input: CoverSearchInput
 ): Promise<CoverCandidate[]> {
@@ -438,37 +642,46 @@ async function searchMusicBrainzCovers(
   const cleanArtist = isVariousArtistsQuery(input.artist)
     ? ""
     : cleanSearchTerm(input.artist);
-  const queryText = [cleanTitle, cleanArtist].filter(Boolean).join(" ").trim();
-  if (!queryText) return [];
+  const plainQuery = [cleanTitle, cleanArtist].filter(Boolean).join(" ").trim();
+  if (!plainQuery) return [];
+
+  const luceneQuery = cleanArtist
+    ? `release:"${cleanTitle.replace(/"/g, "")}" AND artist:"${cleanArtist.replace(/"/g, "")}"`
+    : `release:"${cleanTitle.replace(/"/g, "")}"`;
 
   try {
-    const params = new URLSearchParams({
-      query: queryText,
-      fmt: "json",
-      limit: "6",
-    });
-    const res = await fetch(
-      `https://musicbrainz.org/ws/2/release/?${params.toString()}`,
-      {
-        signal: AbortSignal.timeout(3500),
-        headers: {
-          "User-Agent": "GrooveLog/1.0 (https://groovelog.local)",
-        },
-      }
-    );
-    if (!res.ok) return [];
-    const data = (await res.json()) as {
-      releases?: Array<{
-        id?: string;
-        title?: string;
-        date?: string;
-        "artist-credit"?: Array<{ name?: string }>;
-      }>;
+    const fetchMbReleases = async (q: string) => {
+      const params = new URLSearchParams({
+        query: q,
+        fmt: "json",
+        limit: "8",
+      });
+      const data = await fetchMusicBrainzJson<{
+        releases?: Array<{
+          id?: string;
+          title?: string;
+          date?: string;
+          "release-group"?: { id?: string };
+          "artist-credit"?: Array<{ name?: string }>;
+        }>;
+      }>(`https://musicbrainz.org/ws/2/release/?${params.toString()}`);
+      return data?.releases || [];
     };
 
+    let releases = await fetchMbReleases(luceneQuery);
+    if (releases.length === 0) {
+      releases = await fetchMbReleases(plainQuery);
+    }
+
     const allowCross = Boolean(input.referenceImage);
-    const matches: Array<{ id: string; title: string; artist: string; score: number }> = [];
-    for (const rel of data.releases || []) {
+    const matches: Array<{
+      id: string;
+      rgId?: string;
+      title: string;
+      artist: string;
+      score: number;
+    }> = [];
+    for (const rel of releases) {
       if (!rel.id || !rel.title) continue;
       const artistName = (rel["artist-credit"] || [])
         .map((a) => a.name || "")
@@ -481,33 +694,56 @@ async function searchMusicBrainzCovers(
         rel.date,
         allowCross
       );
-      if (score >= 60) {
-        matches.push({ id: rel.id, title: rel.title, artist: artistName, score });
+      if (score >= 45) {
+        matches.push({
+          id: rel.id,
+          rgId: rel["release-group"]?.id,
+          title: rel.title,
+          artist: artistName,
+          score,
+        });
       }
     }
 
     const verified = await Promise.all(
-      matches.slice(0, 3).map(async (m) => {
-        try {
-          const previewUrl = `https://coverartarchive.org/release/${m.id}/front-250`;
-          const hdUrl = `https://coverartarchive.org/release/${m.id}/front-1200`;
-          const head = await fetch(previewUrl, {
-            method: "HEAD",
-            redirect: "follow",
-            signal: AbortSignal.timeout(3500),
-          });
-          if (!head.ok) return null;
-          return {
-            previewUrl: head.url || previewUrl,
-            hdUrl,
-            score: m.score,
-            source: "Cover Art Archive",
-            title: m.title,
-            artist: m.artist,
-          } satisfies CoverCandidate;
-        } catch {
-          return null;
+      matches.slice(0, 5).map(async (m) => {
+        const endpoints = [
+          {
+            preview: `https://coverartarchive.org/release/${m.id}/front-250`,
+            hd: `https://coverartarchive.org/release/${m.id}/front-1200`,
+          },
+          ...(m.rgId
+            ? [
+                {
+                  preview: `https://coverartarchive.org/release-group/${m.rgId}/front-250`,
+                  hd: `https://coverartarchive.org/release-group/${m.rgId}/front-500`,
+                },
+              ]
+            : []),
+        ];
+
+        for (const ep of endpoints) {
+          try {
+            const head = await fetch(ep.preview, {
+              method: "HEAD",
+              redirect: "follow",
+              signal: AbortSignal.timeout(4000),
+              headers: { "User-Agent": MUSICBRAINZ_UA },
+            });
+            if (!head.ok) continue;
+            return {
+              previewUrl: head.url || ep.preview,
+              hdUrl: ep.hd,
+              score: m.score,
+              source: "MusicBrainz / Cover Art Archive",
+              title: m.title,
+              artist: m.artist,
+            } satisfies CoverCandidate;
+          } catch {
+            // Try next endpoint
+          }
         }
+        return null;
       })
     );
 
@@ -520,7 +756,8 @@ async function searchMusicBrainzCovers(
 async function verifyVisualCoverMatch(
   referenceImage: { data: string; mimeType: string },
   candidates: CoverCandidate[],
-  apiKeyOverride?: string
+  apiKeyOverride?: string,
+  externalAi?: ExternalAiConfig | null
 ): Promise<{ matched: CoverCandidate | null; reason: string }> {
   if (candidates.length === 0) {
     return { matched: null, reason: "" };
@@ -543,8 +780,7 @@ async function verifyVisualCoverMatch(
   }
 
   try {
-    const ai = getGeminiClient(apiKeyOverride);
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    const parts: AiPartInput[] = [
       { text: "【参考原图：用户拍摄的黑胶唱片封面】" },
       {
         inlineData: {
@@ -576,31 +812,46 @@ async function verifyVisualCoverMatch(
       ].join("\n"),
     });
 
-    const response = await generateContentWithRetry(ai, {
-      model: FALLBACK_MODEL_ID,
-      contents: { parts },
-      config: {
-        systemInstruction:
-          "你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。",
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            matchedIndex: {
-              type: Type.INTEGER,
-              description: "与用户原图视觉一致的候选图编号（1到N）；若无一致封面则返回 0",
+    let parsed: { matchedIndex?: number; reason?: string };
+    if (externalAi) {
+      parsed = await callExternalAiForJson<{ matchedIndex?: number; reason?: string }>(
+        externalAi,
+        {
+          systemInstruction:
+            "你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。",
+          parts,
+          schemaExample: '{"matchedIndex": 0, "reason": "简短中文比对结论"}',
+        }
+      );
+    } else {
+      const ai = getGeminiClient(apiKeyOverride);
+      const response = await generateContentWithRetry(ai, {
+        model: FALLBACK_MODEL_ID,
+        contents: { parts },
+        config: {
+          systemInstruction:
+            "你是极其严谨的黑胶唱片封面视觉鉴定专家。宁缺毋滥，只有确认画面完全是同一版封面时才返回对应编号，否则一律返回 0。",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchedIndex: {
+                type: Type.INTEGER,
+                description: "与用户原图视觉一致的候选图编号（1到N）；若无一致封面则返回 0",
+              },
+              reason: {
+                type: Type.STRING,
+                description: "简短中文比对结论",
+              },
             },
-            reason: {
-              type: Type.STRING,
-              description: "简短中文比对结论",
-            },
+            required: ["matchedIndex", "reason"],
           },
-          required: ["matchedIndex", "reason"],
         },
-      },
-    });
+      });
 
-    const parsed = parseModelJson<{ matchedIndex?: number; reason?: string }>(response.text);
+      parsed = parseModelJson<{ matchedIndex?: number; reason?: string }>(response.text);
+    }
+
     const idx = Number(parsed.matchedIndex || 0);
     if (idx >= 1 && idx <= valid.length) {
       return {
@@ -624,43 +875,60 @@ async function verifyVisualCoverMatch(
 
 async function findOfficialAlbumCover(
   input: CoverSearchInput,
-  apiKeyOverride?: string
+  apiKeyOverride?: string,
+  externalAi?: ExternalAiConfig | null
 ): Promise<OfficialCoverResult> {
+  const tier = normalizeDatabaseTier(input.databaseTier);
+  const tierLabel = DATABASE_TIER_LABELS[tier];
+
   if (!input.title?.trim()) {
-    return { coverImage: "", coverUrl: "", source: "", visualVerified: false };
+    return {
+      coverImage: "",
+      coverUrl: "",
+      source: "",
+      visualVerified: false,
+      matchedDatabase: tier,
+      matchedDatabaseLabel: tierLabel,
+    };
   }
 
   const hasCJK = /[\u3040-\u30ff\u4e00-\u9fff]/.test(
     `${input.title} ${input.artist || ""}`
   );
 
-  const [usItunes, jpItunes, gbItunes, deezer] = await Promise.all([
-    searchItunesCovers(input, "US"),
-    hasCJK ? searchItunesCovers(input, "JP") : Promise.resolve([]),
-    searchItunesCovers(input, "GB"),
-    searchDeezerCovers(input),
-  ]);
-
   const dedupMap = new Map<string, CoverCandidate>();
-  for (const cand of [...usItunes, ...jpItunes, ...gbItunes, ...deezer]) {
-    const existing = dedupMap.get(cand.hdUrl);
-    if (!existing || cand.score > existing.score) {
-      dedupMap.set(cand.hdUrl, cand);
-    }
-  }
-
-  let pool = Array.from(dedupMap.values()).sort((a, b) => b.score - a.score);
-
-  // Also check MusicBrainz vinyl releases if pool is small or user provided reference photo
-  if (pool.length < 3 || input.referenceImage) {
-    const mbCandidates = await searchMusicBrainzCovers(input);
-    for (const cand of mbCandidates) {
-      if (!dedupMap.has(cand.hdUrl)) {
+  const addCandidates = (list: CoverCandidate[]) => {
+    for (const cand of list) {
+      const existing = dedupMap.get(cand.hdUrl);
+      if (!existing || cand.score > existing.score) {
         dedupMap.set(cand.hdUrl, cand);
       }
     }
-    pool = Array.from(dedupMap.values()).sort((a, b) => b.score - a.score);
+  };
+
+  if (tier === "top1") {
+    const [usItunes, jpItunes, gbItunes] = await Promise.all([
+      searchItunesCovers(input, "US"),
+      hasCJK ? searchItunesCovers(input, "JP") : Promise.resolve([]),
+      searchItunesCovers(input, "GB"),
+    ]);
+    addCandidates([...usItunes, ...jpItunes, ...gbItunes]);
+  } else if (tier === "top2") {
+    const deezer = await searchDeezerCovers(input);
+    addCandidates(deezer);
+  } else {
+    const mbCandidates = await searchMusicBrainzCovers(input);
+    addCandidates(mbCandidates);
   }
+
+  const pool = Array.from(dedupMap.values()).sort((a, b) => b.score - a.score);
+
+  const nextTierHint =
+    tier === "top1"
+      ? "可点击下方尝试 Top 2（Deezer）或 Top 3（MusicBrainz 实体库）再次匹配。"
+      : tier === "top2"
+        ? "可点击下方尝试 Top 3（MusicBrainz 实体库）再次匹配。"
+        : "已遍历 Top 3 实体档案库，可微调专辑名/艺术家后重试或使用拍摄原图保存。";
 
   if (pool.length === 0) {
     return {
@@ -668,7 +936,9 @@ async function findOfficialAlbumCover(
       coverUrl: "",
       source: "",
       visualVerified: false,
-      rejectedReason: "未检索到匹配的官方专辑封面，已丢弃用户原图。",
+      rejectedReason: `${tierLabel} 未检索到匹配的官方专辑封面。${nextTierHint}`,
+      matchedDatabase: tier,
+      matchedDatabaseLabel: tierLabel,
     };
   }
 
@@ -680,7 +950,8 @@ async function findOfficialAlbumCover(
     const check = await verifyVisualCoverMatch(
       input.referenceImage,
       pool.slice(0, 6),
-      apiKeyOverride
+      apiKeyOverride,
+      externalAi
     );
     chosen = check.matched;
     rejectedReason = check.reason;
@@ -695,8 +966,12 @@ async function findOfficialAlbumCover(
       coverUrl: "",
       source: "",
       visualVerified: false,
-      rejectedReason:
-        rejectedReason || "未找到与您拍摄画面一致的高清官方封面，已拒绝使用同名或异版图片替代。",
+      rejectedReason: `${
+        rejectedReason ||
+        `${tierLabel} 检索到的封面与拍摄画面不一致，已拒绝误配替代。`
+      } ${nextTierHint}`,
+      matchedDatabase: tier,
+      matchedDatabaseLabel: tierLabel,
     };
   }
 
@@ -708,6 +983,8 @@ async function findOfficialAlbumCover(
     coverUrl: chosen.hdUrl,
     source: chosen.source,
     visualVerified,
+    matchedDatabase: tier,
+    matchedDatabaseLabel: tierLabel,
   };
 }
 
@@ -1070,12 +1347,121 @@ async function enrichTracksWithDeezer(input: CoverSearchInput): Promise<Enriched
   }
 }
 
+async function enrichTracksWithMusicBrainz(
+  input: CoverSearchInput
+): Promise<{
+  tracklist: EnrichedTrackItem[];
+  resolvedYear?: string;
+  resolvedLabel?: string;
+}> {
+  const cleanTitle = cleanSearchTerm(input.title) || input.title;
+  const cleanArtist = isVariousArtistsQuery(input.artist)
+    ? ""
+    : cleanSearchTerm(input.artist);
+  const plainQuery = [cleanTitle, cleanArtist].filter(Boolean).join(" ").trim();
+  if (!plainQuery) return { tracklist: [] };
+
+  const luceneQuery = cleanArtist
+    ? `release:"${cleanTitle.replace(/"/g, "")}" AND artist:"${cleanArtist.replace(/"/g, "")}"`
+    : `release:"${cleanTitle.replace(/"/g, "")}"`;
+
+  try {
+    const searchData = await fetchMusicBrainzJson<{
+      releases?: Array<{
+        id?: string;
+        title?: string;
+        date?: string;
+        "artist-credit"?: Array<{ name?: string }>;
+      }>;
+    }>(
+      `https://musicbrainz.org/ws/2/release/?${new URLSearchParams({
+        query: luceneQuery,
+        fmt: "json",
+        limit: "6",
+      }).toString()}`
+    );
+    if (!searchData) return { tracklist: [] };
+
+    let best: { id: string; score: number } | null = null;
+    for (const rel of searchData.releases || []) {
+      if (!rel.id || !rel.title) continue;
+      const artistName = (rel["artist-credit"] || [])
+        .map((a) => a.name || "")
+        .join(" ")
+        .trim();
+      const score = scoreAlbumCandidate(
+        input,
+        rel.title,
+        artistName,
+        rel.date,
+        false
+      );
+      if (score >= 55 && (!best || score > best.score)) {
+        best = { id: rel.id, score };
+      }
+    }
+    if (!best) return { tracklist: [] };
+
+    const detail = await fetchMusicBrainzJson<{
+      date?: string;
+      "label-info"?: Array<{ label?: { name?: string } }>;
+      media?: Array<{
+        position?: number;
+        tracks?: Array<{
+          number?: string;
+          position?: number;
+          title?: string;
+          length?: number;
+        }>;
+      }>;
+    }>(
+      `https://musicbrainz.org/ws/2/release/${encodeURIComponent(best.id)}?inc=recordings+labels&fmt=json`
+    );
+    if (!detail) return { tracklist: [] };
+
+    const tracklist: EnrichedTrackItem[] = [];
+    for (const medium of detail.media || []) {
+      const discNum = medium.position || 1;
+      for (const tr of medium.tracks || []) {
+        if (!tr.title) continue;
+        tracklist.push({
+          disc: discNum,
+          number: tr.position || tracklist.length + 1,
+          title: tr.title,
+          duration: formatDurationSeconds(
+            tr.length ? Math.round(tr.length / 1000) : 0
+          ),
+        });
+      }
+    }
+
+    const resolvedYear = detail.date ? detail.date.slice(0, 4) : undefined;
+    const resolvedLabel = detail["label-info"]?.[0]?.label?.name || undefined;
+    return { tracklist, resolvedYear, resolvedLabel };
+  } catch {
+    return { tracklist: [] };
+  }
+}
+
 async function enrichAlbumMetadata(input: CoverSearchInput): Promise<{
   musicLinks: EnrichedMusicLinks;
   tracklist: EnrichedTrackItem[];
+  matchedDatabase: DatabaseTier;
+  matchedDatabaseLabel: string;
+  trackSource?: string;
+  resolvedYear?: string;
+  resolvedLabel?: string;
 }> {
+  const tier = normalizeDatabaseTier(input.databaseTier);
+  const tierLabel = DATABASE_TIER_LABELS[tier];
+
   if (!input.title?.trim()) {
-    return { musicLinks: {}, tracklist: [] };
+    return {
+      musicLinks: {},
+      tracklist: [],
+      matchedDatabase: tier,
+      matchedDatabaseLabel: tierLabel,
+    };
   }
 
   const cleanTitle = cleanSearchTerm(input.title) || input.title.trim();
@@ -1084,32 +1470,61 @@ async function enrichAlbumMetadata(input: CoverSearchInput): Promise<{
     : cleanSearchTerm(input.artist);
   const searchQuery = [cleanTitle, cleanArtist].filter(Boolean).join(" ").trim();
 
-  const [itunesRes, neteaseRes, qqRes] = await Promise.all([
-    enrichWithItunes(input),
-    enrichWithNetease(input),
-    enrichWithQQMusic(input, true),
-  ]);
+  let tracklist: EnrichedTrackItem[] = [];
+  let trackSource = "";
+  let resolvedYear: string | undefined;
+  let resolvedLabel: string | undefined;
 
-  let tracklist =
-    itunesRes.tracklist.length > 0 ? itunesRes.tracklist : qqRes.tracklist;
+  let appleMusicUrl = `https://music.apple.com/search?term=${encodeURIComponent(searchQuery)}`;
+  let neteaseUrl = `https://music.163.com/#/search/m/?s=${encodeURIComponent(searchQuery)}&type=10`;
+  let qqMusicUrl = `https://y.qq.com/n/ryqq/search?w=${encodeURIComponent(searchQuery)}&t=album`;
 
-  if (tracklist.length === 0) {
+  if (tier === "top1") {
+    const [itunesRes, neteaseRes, qqRes] = await Promise.all([
+      enrichWithItunes(input),
+      enrichWithNetease(input),
+      enrichWithQQMusic(input, true),
+    ]);
+
+    if (itunesRes.appleMusic) appleMusicUrl = itunesRes.appleMusic;
+    if (neteaseRes.netease) neteaseUrl = neteaseRes.netease;
+    if (qqRes.qqMusic) qqMusicUrl = qqRes.qqMusic;
+
+    if (itunesRes.tracklist.length > 0) {
+      tracklist = itunesRes.tracklist;
+      trackSource = "Apple Music / iTunes";
+    } else if (qqRes.tracklist.length > 0) {
+      tracklist = qqRes.tracklist;
+      trackSource = "QQ 音乐";
+    }
+  } else if (tier === "top2") {
     tracklist = await enrichTracksWithDeezer(input);
+    if (tracklist.length > 0) {
+      trackSource = "Deezer";
+    }
+  } else {
+    const mb = await enrichTracksWithMusicBrainz(input);
+    tracklist = mb.tracklist;
+    resolvedYear = mb.resolvedYear;
+    resolvedLabel = mb.resolvedLabel;
+    if (tracklist.length > 0) {
+      trackSource = "MusicBrainz";
+    }
   }
 
-  const musicLinks: EnrichedMusicLinks = {
-    appleMusic:
-      itunesRes.appleMusic ||
-      `https://music.apple.com/search?term=${encodeURIComponent(searchQuery)}`,
-    netease:
-      neteaseRes.netease ||
-      `https://music.163.com/#/search/m/?s=${encodeURIComponent(searchQuery)}&type=10`,
-    qqMusic:
-      qqRes.qqMusic ||
-      `https://y.qq.com/n/ryqq/search?w=${encodeURIComponent(searchQuery)}&t=album`,
+  return {
+    musicLinks: {
+      appleMusic: appleMusicUrl,
+      netease: neteaseUrl,
+      qqMusic: qqMusicUrl,
+    },
+    tracklist,
+    matchedDatabase: tier,
+    matchedDatabaseLabel: tierLabel,
+    trackSource: trackSource || undefined,
+    resolvedYear,
+    resolvedLabel,
   };
-
-  return { musicLinks, tracklist };
 }
 
 async function startServer() {
@@ -1118,7 +1533,10 @@ async function startServer() {
   app.use((req: Request, res: Response, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Gemini-Api-Key");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type, X-Gemini-Api-Key, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key"
+    );
     if (req.method === "OPTIONS") {
       res.status(204).end();
       return;
@@ -1132,15 +1550,30 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 0. 测试当前配置的 Gemini API Key 与接口连通性（不消耗模型配额）
+  // 0. 测试当前配置的 API Key 与接口连通性
   app.post("/api/config/test", async (req: Request, res: Response) => {
     try {
+      const ext = getExternalAiConfig(req);
+      if (ext) {
+        await callExternalAiForJson<{ ok?: boolean }>(ext, {
+          systemInstruction: "你是接口连通性验证助手。",
+          parts: [{ text: '请仅回复 JSON: {"ok": true}' }],
+          schemaExample: '{"ok": true}',
+        });
+        res.json({
+          ok: true,
+          source: "custom",
+          message: `连接成功：模型 ${ext.model} 接口验证通过，可正常使用。`,
+        });
+        return;
+      }
+
       const headerKey = req.header("x-gemini-api-key")?.trim() || "";
       const apiKey = headerKey || process.env.GEMINI_API_KEY || "";
       if (!apiKey) {
         res.status(400).json({
           ok: false,
-          error: "尚未配置 Gemini API Key，请先填入你自己的 API Key。",
+          error: "尚未配置 API Key，请先填入密钥或切换已配置的国内/国外接口。",
         });
         return;
       }
@@ -1179,14 +1612,16 @@ async function startServer() {
     }
   });
 
-  // 1. 拍照 / 传图识别黑胶专辑封面
+  // 1. 拍照 / 传图识别黑胶专辑封面（默认匹配 Top 1 数据库，可指定 top2 / top3）
   app.post("/api/vinyl/identify", async (req: Request, res: Response) => {
     try {
-      const { imageBase64, mimeType, hint } = req.body as {
+      const { imageBase64, mimeType, hint, databaseTier } = req.body as {
         imageBase64?: string;
         mimeType?: string;
         hint?: string;
+        databaseTier?: string;
       };
+      const tier = normalizeDatabaseTier(databaseTier);
 
       if (!imageBase64 || typeof imageBase64 !== "string") {
         res.status(400).json({ error: "请提供有效的专辑封面图片数据。" });
@@ -1197,23 +1632,25 @@ async function startServer() {
         ? imageBase64.split(",")[1]
         : imageBase64;
 
-      const ai = getGeminiClient(req);
-
-      const promptText = [
+      const promptLines = [
         "你是一位资深黑胶唱片档案管理员与音乐史学者。",
         "请仔细观察这张黑胶唱片封面（或封底/唱片标签/条形码）照片，识别出该专辑的准确信息。",
         "如果图片上有外文专辑名或艺人名，title 和 artist 请保留最通用准确的原名（如果是中文唱片则用中文，英文或日文唱片可用原名并在必要时补充常用中文译名括号）。",
         "【特别注意合辑/系列唱片】：如果这是一张多位艺人合辑（Various Artists）、原声带系列或知名企划合辑（如 Pacific Breeze、Late Night Tales、Blue Note Trip、Café del Mar、Studio One、Now That's What I Call Music 等），请将 isCompilation 设为 true，artist 设为 \"Various Artists\"（或实际署名），并在 seriesName 中提取该合辑所属的系列总名称（去掉 Vol.1 / Part 2 等单卷编号）。如果不是系列合辑，isCompilation 设为 false，seriesName 留空字符串。",
         "genre 请使用简洁清晰的流派分类（例如：Jazz、Rock、City Pop、Classical、Electronic、Soul / R&B、Folk、Hip-Hop、Soundtrack 等）。",
         "如果封面较模糊无法100%确定，请给出最合理的判断并在 confidence 中标注 medium 或 low，在 summary 中说明依据。",
-        hint ? `用户补充提示参考：${hint}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
+      ];
+      if (hint && typeof hint === "string" && hint.trim()) {
+        promptLines.push(`用户补充提示参考：${hint.trim()}`);
+      }
+      const promptText = promptLines.join("\n");
 
-      const response = await generateContentWithRetry(ai, {
-        model: MODEL_ID,
-        contents: {
+      const ext = getExternalAiConfig(req);
+      let parsed: Record<string, unknown>;
+      if (ext) {
+        parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
+          systemInstruction:
+            "你是专业黑胶唱片档案管理员。严格输出合法 JSON 对象，禁止在字段中输出思考过程或省略号。",
           parts: [
             {
               inlineData: {
@@ -1223,70 +1660,89 @@ async function startServer() {
             },
             { text: promptText },
           ],
-        },
-        config: {
-          systemInstruction:
-            "你是专业黑胶唱片档案管理员。严格按照 responseSchema 输出合法 JSON，禁止在任何字段中输出思考过程、WAIT、markdown 代码块或省略号占位符。",
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING, description: "专辑名称" },
-              artist: { type: Type.STRING, description: "艺术家或乐队名称，合辑填 Various Artists" },
-              year: { type: Type.STRING, description: "首版或该版发行年份，如 1959" },
-              genre: { type: Type.STRING, description: "音乐流派，如 Jazz, City Pop, Rock" },
-              label: { type: Type.STRING, description: "唱片厂牌，如 Blue Note, Columbia" },
-              format: {
-                type: Type.STRING,
-                description: '建议黑胶规格，如 12" LP · 33⅓ RPM 或 7" · 45 RPM',
+          schemaExample:
+            '{"title":"专辑名称","artist":"艺术家或 Various Artists","year":"1959","genre":"Jazz","label":"Blue Note","format":"12\\" LP · 33⅓ RPM","isCompilation":false,"seriesName":"","moodTags":["硬波普","氛围"],"keyTracks":["Track 1"],"summary":"简评","confidence":"high"}',
+        });
+      } else {
+        const ai = getGeminiClient(req);
+        const response = await generateContentWithRetry(ai, {
+          model: MODEL_ID,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: mimeType || "image/jpeg",
+                  data: cleanBase64,
+                },
               },
-              isCompilation: {
-                type: Type.BOOLEAN,
-                description: "是否为 Various Artists 多人合辑或系列企划唱片",
-              },
-              seriesName: {
-                type: Type.STRING,
-                description: "所属系列总名称（不含 Vol. 卷号）；非系列合辑留空",
-              },
-              moodTags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: "3到5个简短中文风格或听感关键词",
-              },
-              keyTracks: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: "该专辑最有代表性的2到4首曲目名",
-              },
-              summary: {
-                type: Type.STRING,
-                description: "1到2句中文专辑简评与识别依据说明",
-              },
-              confidence: {
-                type: Type.STRING,
-                description: "识别置信度：high、medium 或 low",
-              },
-            },
-            required: [
-              "title",
-              "artist",
-              "year",
-              "genre",
-              "label",
-              "format",
-              "isCompilation",
-              "seriesName",
-              "moodTags",
-              "keyTracks",
-              "summary",
-              "confidence",
+              { text: promptText },
             ],
           },
-        },
-      });
+          config: {
+            systemInstruction:
+              "你是专业黑胶唱片档案管理员。严格按照 responseSchema 输出合法 JSON，禁止在任何字段中输出思考过程、WAIT、markdown 代码块或省略号占位符。",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING, description: "专辑名称" },
+                artist: { type: Type.STRING, description: "艺术家或乐队名称，合辑填 Various Artists" },
+                year: { type: Type.STRING, description: "首版或该版发行年份，如 1959" },
+                genre: { type: Type.STRING, description: "音乐流派，如 Jazz, City Pop, Rock" },
+                label: { type: Type.STRING, description: "唱片厂牌，如 Blue Note, Columbia" },
+                format: {
+                  type: Type.STRING,
+                  description: '建议黑胶规格，如 12" LP · 33⅓ RPM 或 7" · 45 RPM',
+                },
+                isCompilation: {
+                  type: Type.BOOLEAN,
+                  description: "是否为 Various Artists 多人合辑或系列企划唱片",
+                },
+                seriesName: {
+                  type: Type.STRING,
+                  description: "所属系列总名称（不含 Vol. 卷号）；非系列合辑留空",
+                },
+                moodTags: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: "3到5个简短中文风格或听感关键词",
+                },
+                keyTracks: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: "该专辑最有代表性的2到4首曲目名",
+                },
+                summary: {
+                  type: Type.STRING,
+                  description: "1到2句中文专辑简评与识别依据说明",
+                },
+                confidence: {
+                  type: Type.STRING,
+                  description: "识别置信度：high、medium 或 low",
+                },
+              },
+              required: [
+                "title",
+                "artist",
+                "year",
+                "genre",
+                "label",
+                "format",
+                "isCompilation",
+                "seriesName",
+                "moodTags",
+                "keyTracks",
+                "summary",
+                "confidence",
+              ],
+            },
+          },
+        });
 
-      const parsed = parseModelJson<Record<string, unknown>>(response.text);
+        parsed = parseModelJson<Record<string, unknown>>(response.text);
+      }
+
       if (hasCorruptedText(parsed.title) || hasCorruptedText(parsed.artist)) {
         throw new Error("封面识别返回格式异常，请点击重试识别。");
       }
@@ -1297,6 +1753,7 @@ async function startServer() {
         year: String(parsed.year || ""),
         isCompilation: Boolean(parsed.isCompilation),
         seriesName: String(parsed.seriesName || ""),
+        databaseTier: tier,
       };
 
       const reqKey = getRequestApiKey(req);
@@ -1309,13 +1766,16 @@ async function startServer() {
               mimeType: mimeType || "image/jpeg",
             },
           },
-          reqKey
+          reqKey,
+          ext
         ),
         enrichAlbumMetadata(enrichInput),
       ]);
 
       res.json({
         ...parsed,
+        year: parsed.year || enriched.resolvedYear || "",
+        label: parsed.label || enriched.resolvedLabel || "",
         musicLinks: enriched.musicLinks,
         tracklist: enriched.tracklist,
         officialCoverImage: officialCover.coverImage,
@@ -1323,6 +1783,8 @@ async function startServer() {
         officialCoverSource: officialCover.source,
         officialCoverVisualVerified: officialCover.visualVerified,
         officialCoverRejectedReason: officialCover.rejectedReason || "",
+        matchedDatabase: tier,
+        matchedDatabaseLabel: DATABASE_TIER_LABELS[tier],
       });
     } catch (err) {
       const { status, message } = extractApiError(err);
@@ -1330,7 +1792,7 @@ async function startServer() {
     }
   });
 
-  // 1.5 根据专辑名称与艺术家在线匹配官方唱片封面（若有参考拍照图则强制视觉一致性校验）
+  // 1.5 根据专辑名称与艺术家在线匹配官方唱片封面（支持指定 Top 1 / Top 2 / Top 3 数据库）
   app.post("/api/vinyl/official-cover", async (req: Request, res: Response) => {
     try {
       const {
@@ -1339,6 +1801,7 @@ async function startServer() {
         year,
         isCompilation,
         seriesName,
+        databaseTier,
         referenceImageBase64,
         referenceMimeType,
       } = req.body as {
@@ -1347,9 +1810,11 @@ async function startServer() {
         year?: string;
         isCompilation?: boolean;
         seriesName?: string;
+        databaseTier?: string;
         referenceImageBase64?: string;
         referenceMimeType?: string;
       };
+      const tier = normalizeDatabaseTier(databaseTier);
 
       if (!title || !title.trim()) {
         res.status(400).json({ error: "请先输入专辑名称再匹配官方封面。" });
@@ -1370,11 +1835,13 @@ async function startServer() {
           year: year?.trim(),
           isCompilation: Boolean(isCompilation),
           seriesName: seriesName?.trim(),
+          databaseTier: tier,
           referenceImage: cleanRef
             ? { data: cleanRef, mimeType: referenceMimeType || "image/jpeg" }
             : undefined,
         },
-        getRequestApiKey(req)
+        getRequestApiKey(req),
+        getExternalAiConfig(req)
       );
 
       res.json(official);
@@ -1384,16 +1851,18 @@ async function startServer() {
     }
   });
 
-  // 1.6 匹配网易云音乐 / QQ音乐 / Apple Music 链接并获取完整专辑曲目单
+  // 1.6 匹配流媒体平台链接并获取完整专辑曲目单（支持指定 Top 1 / Top 2 / Top 3 数据库）
   app.post("/api/vinyl/enrich", async (req: Request, res: Response) => {
     try {
-      const { title, artist, year, isCompilation, seriesName } = req.body as {
+      const { title, artist, year, isCompilation, seriesName, databaseTier } = req.body as {
         title?: string;
         artist?: string;
         year?: string;
         isCompilation?: boolean;
         seriesName?: string;
+        databaseTier?: string;
       };
+      const tier = normalizeDatabaseTier(databaseTier);
 
       if (!title || !title.trim()) {
         res.status(400).json({ error: "请先提供专辑名称再匹配平台链接与歌单。" });
@@ -1406,6 +1875,7 @@ async function startServer() {
         year: year?.trim(),
         isCompilation: Boolean(isCompilation),
         seriesName: seriesName?.trim(),
+        databaseTier: tier,
       });
 
       res.json(enriched);
@@ -1428,7 +1898,8 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient(req);
+      const ext = getExternalAiConfig(req);
+      const ai = ext ? null : getGeminiClient(req);
       const ownedHint =
         Array.isArray(ownedTitles) && ownedTitles.length > 0
           ? `用户目前已收录该艺人的部分专辑：${ownedTitles.join("、")}。请确保核心专辑列表包含这些作品（保持准确的官方标准英文/原版专辑名称以便前端匹配），并补全该艺人其他具代表性的录音室专辑或经典现场专辑。`
@@ -1449,90 +1920,100 @@ async function startServer() {
       let lastValidationError = "档案内容生成不完整，请点击刷新重试。";
 
       for (let attempt = 1; attempt <= 2; attempt++) {
-        const response = await generateContentWithRetry(ai, {
-          model: MODEL_ID,
-          contents: promptText,
-          config: {
-            systemInstruction:
-              "你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。",
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                name: { type: Type.STRING, description: "艺人标准名称，不要包含多余说明" },
-                origin: {
-                  type: Type.STRING,
-                  description: "国籍/出身地与活跃年代，例如：美国 · 爵士乐手",
-                },
-                birthDate: {
-                  type: Type.STRING,
-                  description: "出生日期（如 1926年5月26日）或乐队成立年份（如 1960年成立）",
-                },
-                deathDate: {
-                  type: Type.STRING,
-                  description: "死亡日期（如 1991年9月28日）、在世、或乐队解散年份/活跃中",
-                },
-                primaryGenres: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: "主要音乐流派列表",
-                },
-                biography: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: "2到4段完整中文生平故事与音乐风格演变叙述",
-                },
-                milestones: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      year: { type: Type.STRING, description: "年份或时期" },
-                      title: { type: Type.STRING, description: "事件标题" },
-                      description: { type: Type.STRING, description: "简短中文经历描述" },
+        let parsed: Record<string, unknown>;
+        try {
+          if (ext) {
+            parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
+              systemInstruction:
+                "你是专业音乐史档案编辑。必须严格输出合法纯 JSON 对象，严禁输出 markdown 代码块或省略号。",
+              parts: [{ text: promptText }],
+              schemaExample:
+                '{"name":"艺人标准名","origin":"国籍与身份","birthDate":"出生/成立日期","deathDate":"逝世/在世/活跃中","primaryGenres":["Jazz"],"biography":["段落1","段落2"],"milestones":[{"year":"1959","title":"标题","description":"经历"}],"discography":[{"title":"专辑名","year":"1959","type":"录音室专辑","description":"亮点"}]}',
+            });
+          } else {
+            const response = await generateContentWithRetry(ai!, {
+              model: MODEL_ID,
+              contents: promptText,
+              config: {
+                systemInstruction:
+                  "你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。",
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING, description: "艺人标准名称，不要包含多余说明" },
+                    origin: {
+                      type: Type.STRING,
+                      description: "国籍/出身地与活跃年代，例如：美国 · 爵士乐手",
                     },
-                    required: ["year", "title", "description"],
-                  },
-                  description: "3到6个生涯关键经历节点",
-                },
-                discography: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING, description: "专辑或唱片名称" },
-                      year: { type: Type.STRING, description: "发行年份" },
-                      type: {
-                        type: Type.STRING,
-                        description: "专辑类型：录音室专辑、现场专辑 或 经典精选",
-                      },
-                      description: {
-                        type: Type.STRING,
-                        description: "一句中文专辑亮点与收碟理由",
-                      },
+                    birthDate: {
+                      type: Type.STRING,
+                      description: "出生日期（如 1926年5月26日）或乐队成立年份（如 1960年成立）",
                     },
-                    required: ["title", "year", "type", "description"],
+                    deathDate: {
+                      type: Type.STRING,
+                      description: "死亡日期（如 1991年9月28日）、在世、或乐队解散年份/活跃中",
+                    },
+                    primaryGenres: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "主要音乐流派列表",
+                    },
+                    biography: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "2到4段完整中文生平故事与音乐风格演变叙述",
+                    },
+                    milestones: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          year: { type: Type.STRING, description: "年份或时期" },
+                          title: { type: Type.STRING, description: "事件标题" },
+                          description: { type: Type.STRING, description: "简短中文经历描述" },
+                        },
+                        required: ["year", "title", "description"],
+                      },
+                      description: "3到6个生涯关键经历节点",
+                    },
+                    discography: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          title: { type: Type.STRING, description: "专辑或唱片名称" },
+                          year: { type: Type.STRING, description: "发行年份" },
+                          type: {
+                            type: Type.STRING,
+                            description: "专辑类型：录音室专辑、现场专辑 或 经典精选",
+                          },
+                          description: {
+                            type: Type.STRING,
+                            description: "一句中文专辑亮点与收碟理由",
+                          },
+                        },
+                        required: ["title", "year", "type", "description"],
+                      },
+                      description: "按发行年份升序排列的核心唱片清单",
+                    },
                   },
-                  description: "按发行年份升序排列的核心唱片清单",
+                  required: [
+                    "name",
+                    "origin",
+                    "birthDate",
+                    "deathDate",
+                    "primaryGenres",
+                    "biography",
+                    "milestones",
+                    "discography",
+                  ],
                 },
               },
-              required: [
-                "name",
-                "origin",
-                "birthDate",
-                "deathDate",
-                "primaryGenres",
-                "biography",
-                "milestones",
-                "discography",
-              ],
-            },
-          },
-        });
-
-        try {
-          const parsed = parseModelJson<Record<string, unknown>>(response.text);
+            });
+            parsed = parseModelJson<Record<string, unknown>>(response.text);
+          }
           const bio = Array.isArray(parsed.biography)
             ? parsed.biography.filter((p) => typeof p === "string" && p.trim().length > 0)
             : [];
@@ -1596,7 +2077,8 @@ async function startServer() {
         return;
       }
 
-      const ai = getGeminiClient(req);
+      const ext = getExternalAiConfig(req);
+      const ai = ext ? null : getGeminiClient(req);
       const ownedHint =
         Array.isArray(ownedTitles) && ownedTitles.length > 0
           ? `用户当前已收录该系列中的以下唱片：${ownedTitles.join("、")}。请在列表中使用准确官方原版名称以便自动勾选匹配。`
@@ -1617,7 +2099,7 @@ async function startServer() {
         .filter(Boolean)
         .join("\n");
 
-      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      const parts: AiPartInput[] = [];
       if (coverImage && typeof coverImage === "string" && coverImage.startsWith("data:image")) {
         const [header, b64] = coverImage.split(",");
         const mimeMatch = header.match(/data:([^;]+);/);
@@ -1636,63 +2118,73 @@ async function startServer() {
       let lastError = "系列档案生成不完整，请重试。";
 
       for (let attempt = 1; attempt <= 2; attempt++) {
-        const response = await generateContentWithRetry(ai, {
-          model: MODEL_ID,
-          contents: { parts },
-          config: {
-            systemInstruction:
-              "你是专业黑胶合辑系列档案编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT、Do NOT 或 markdown 代码块。",
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                seriesName: { type: Type.STRING, description: "合辑系列总名称" },
-                curatorOrLabel: {
-                  type: Type.STRING,
-                  description: "发行厂牌或策划机构，如 Light in the Attic / Late Night Tales",
-                },
-                eraAndStyle: {
-                  type: Type.STRING,
-                  description: "涵盖年代与核心音乐风格，如 1976–1986 · Japanese City Pop",
-                },
-                overview: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: "2到3段中文系列背景与收藏价值介绍",
-                },
-                volumes: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      volumeNumber: {
-                        type: Type.STRING,
-                        description: "卷号或编号，如 Vol. 1、Part 2、2018版",
-                      },
-                      title: { type: Type.STRING, description: "该卷完整官方专辑名称" },
-                      year: { type: Type.STRING, description: "发行年份" },
-                      subtitle: {
-                        type: Type.STRING,
-                        description: "编选人（如 DJ/策展人）或分卷副标题",
-                      },
-                      highlights: {
-                        type: Type.STRING,
-                        description: "一句中文选曲亮点或收录价值说明",
-                      },
+        let parsed: Record<string, unknown>;
+        try {
+          if (ext) {
+            parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
+              systemInstruction:
+                "你是专业黑胶合辑系列档案编辑。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。",
+              parts,
+              schemaExample:
+                '{"seriesName":"系列总名","curatorOrLabel":"厂牌","eraAndStyle":"年代与风格","overview":["介绍1","介绍2"],"volumes":[{"volumeNumber":"Vol. 1","title":"专辑名","year":"2018","subtitle":"副标题","highlights":"亮点"}]}',
+            });
+          } else {
+            const response = await generateContentWithRetry(ai!, {
+              model: MODEL_ID,
+              contents: { parts },
+              config: {
+                systemInstruction:
+                  "你是专业黑胶合辑系列档案编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT、Do NOT 或 markdown 代码块。",
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    seriesName: { type: Type.STRING, description: "合辑系列总名称" },
+                    curatorOrLabel: {
+                      type: Type.STRING,
+                      description: "发行厂牌或策划机构，如 Light in the Attic / Late Night Tales",
                     },
-                    required: ["volumeNumber", "title", "year", "subtitle", "highlights"],
+                    eraAndStyle: {
+                      type: Type.STRING,
+                      description: "涵盖年代与核心音乐风格，如 1976–1986 · Japanese City Pop",
+                    },
+                    overview: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: "2到3段中文系列背景与收藏价值介绍",
+                    },
+                    volumes: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          volumeNumber: {
+                            type: Type.STRING,
+                            description: "卷号或编号，如 Vol. 1、Part 2、2018版",
+                          },
+                          title: { type: Type.STRING, description: "该卷完整官方专辑名称" },
+                          year: { type: Type.STRING, description: "发行年份" },
+                          subtitle: {
+                            type: Type.STRING,
+                            description: "编选人（如 DJ/策展人）或分卷副标题",
+                          },
+                          highlights: {
+                            type: Type.STRING,
+                            description: "一句中文选曲亮点或收录价值说明",
+                          },
+                        },
+                        required: ["volumeNumber", "title", "year", "subtitle", "highlights"],
+                      },
+                      description: "按顺序排列的该系列完整发行清单",
+                    },
                   },
-                  description: "按顺序排列的该系列完整发行清单",
+                  required: ["seriesName", "curatorOrLabel", "eraAndStyle", "overview", "volumes"],
                 },
               },
-              required: ["seriesName", "curatorOrLabel", "eraAndStyle", "overview", "volumes"],
-            },
-          },
-        });
-
-        try {
-          const parsed = parseModelJson<Record<string, unknown>>(response.text);
+            });
+            parsed = parseModelJson<Record<string, unknown>>(response.text);
+          }
           const overview = Array.isArray(parsed.overview)
             ? parsed.overview.filter((p) => typeof p === "string" && p.trim().length > 0)
             : [];
@@ -1773,7 +2265,8 @@ async function startServer() {
         ...(Array.isArray(wishlistTitles) ? wishlistTitles : []),
       ];
 
-      const ai = getGeminiClient(req);
+      const ext = getExternalAiConfig(req);
+      const ai = ext ? null : getGeminiClient(req);
 
       const promptText = [
         "你是一位懂品味的独立唱片店选碟顾问。请根据以下用户的黑胶藏品及聆听次数权重，为他推荐 5 张风格相近或精神共鸣、且具有黑胶收藏价值的真实专辑。",
@@ -1785,65 +2278,202 @@ async function startServer() {
         collectionSummary,
       ].join("\n");
 
-      const response = await generateContentWithRetry(ai, {
-        model: RECOMMEND_MODEL_ID,
-        contents: promptText,
-        config: {
+      let parsed: Record<string, unknown>;
+      if (ext) {
+        parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
           systemInstruction:
-            "你是黑胶唱片选碟顾问。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT 或 markdown 代码块。",
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              tasteInsight: {
-                type: Type.STRING,
-                description: "用2句话用中文总结用户当前的听歌品味与声音偏好画像",
-              },
-              recommendations: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING, description: "推荐专辑名称" },
-                    artist: { type: Type.STRING, description: "艺术家" },
-                    year: { type: Type.STRING, description: "发行年份" },
-                    genre: { type: Type.STRING, description: "流派" },
-                    label: { type: Type.STRING, description: "唱片厂牌" },
-                    inspiredBy: {
-                      type: Type.STRING,
-                      description: "关联到用户听过的哪张高播放专辑（如：与你常听的《...》相似）",
+            "你是黑胶唱片选碟顾问。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。",
+          parts: [{ text: promptText }],
+          schemaExample:
+            '{"tasteInsight":"2句品味总结","recommendations":[{"title":"专辑名","artist":"艺人","year":"1978","genre":"Jazz","label":"厂牌","inspiredBy":"与《...》相似","reason":"推荐理由","keyTracks":["曲目1","曲目2"]}]}',
+        });
+      } else {
+        const response = await generateContentWithRetry(ai!, {
+          model: RECOMMEND_MODEL_ID,
+          contents: promptText,
+          config: {
+            systemInstruction:
+              "你是黑胶唱片选碟顾问。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT 或 markdown 代码块。",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                tasteInsight: {
+                  type: Type.STRING,
+                  description: "用2句话用中文总结用户当前的听歌品味与声音偏好画像",
+                },
+                recommendations: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING, description: "推荐专辑名称" },
+                      artist: { type: Type.STRING, description: "艺术家" },
+                      year: { type: Type.STRING, description: "发行年份" },
+                      genre: { type: Type.STRING, description: "流派" },
+                      label: { type: Type.STRING, description: "唱片厂牌" },
+                      inspiredBy: {
+                        type: Type.STRING,
+                        description: "关联到用户听过的哪张高播放专辑（如：与你常听的《...》相似）",
+                      },
+                      reason: {
+                        type: Type.STRING,
+                        description: "2句左右中文推荐理由，说明声音质感、编曲或氛围共鸣点",
+                      },
+                      keyTracks: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: "2到3首推荐试听曲目",
+                      },
                     },
-                    reason: {
-                      type: Type.STRING,
-                      description: "2句左右中文推荐理由，说明声音质感、编曲或氛围共鸣点",
-                    },
-                    keyTracks: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                      description: "2到3首推荐试听曲目",
-                    },
+                    required: [
+                      "title",
+                      "artist",
+                      "year",
+                      "genre",
+                      "label",
+                      "inspiredBy",
+                      "reason",
+                      "keyTracks",
+                    ],
                   },
-                  required: [
-                    "title",
-                    "artist",
-                    "year",
-                    "genre",
-                    "label",
-                    "inspiredBy",
-                    "reason",
-                    "keyTracks",
-                  ],
                 },
               },
+              required: ["tasteInsight", "recommendations"],
             },
-            required: ["tasteInsight", "recommendations"],
           },
-        },
-      });
+        });
 
-      const parsed = parseModelJson<Record<string, unknown>>(response.text);
+        parsed = parseModelJson<Record<string, unknown>>(response.text);
+      }
       res.json(parsed);
+    } catch (err) {
+      const { status, message } = extractApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 4. 专辑站内检索摘要（结合 iTunes + MusicBrainz 真实检索线索与 AI 整理概览）
+  app.post("/api/vinyl/search-summary", async (req: Request, res: Response) => {
+    try {
+      const { title, artist, year, label, genre } = req.body as {
+        title?: string;
+        artist?: string;
+        year?: string;
+        label?: string;
+        genre?: string;
+      };
+      if (!title || !title.trim()) {
+        res.status(400).json({ error: "请先提供专辑名称。" });
+        return;
+      }
+
+      const cleanTitle = title.trim();
+      const cleanArtist = (artist || "").trim();
+      const searchQuery = [cleanTitle, cleanArtist].filter(Boolean).join(" ").trim();
+      const encoded = encodeURIComponent(searchQuery);
+      const sources = [
+        {
+          name: "Apple Music",
+          url: `https://music.apple.com/search?term=${encoded}`,
+        },
+        {
+          name: "Google 搜索",
+          url: `https://www.google.com/search?q=${encodeURIComponent(`${searchQuery} vinyl album`)}`,
+        },
+      ];
+
+      // Fetch real public catalog hits quickly for grounding context
+      let itunesHint = "";
+      try {
+        const itRes = await fetch(
+          `https://itunes.apple.com/search?${new URLSearchParams({
+            term: searchQuery,
+            entity: "album",
+            limit: "3",
+          }).toString()}`,
+          { signal: AbortSignal.timeout(3500) }
+        );
+        if (itRes.ok) {
+          const itJson = (await itRes.json()) as {
+            results?: Array<{
+              collectionName?: string;
+              artistName?: string;
+              releaseDate?: string;
+              primaryGenreName?: string;
+              trackCount?: number;
+              collectionViewUrl?: string;
+            }>;
+          };
+          const first = itJson.results?.[0];
+          if (first) {
+            if (first.collectionViewUrl) {
+              sources[0].url = first.collectionViewUrl;
+            }
+            itunesHint = `Apple Music 收录线索：《${first.collectionName || cleanTitle}》 / ${first.artistName || cleanArtist}，发行日 ${first.releaseDate ? first.releaseDate.slice(0, 10) : year || "未知"}，流派 ${first.primaryGenreName || genre || "未知"}，共 ${first.trackCount || "若干"} 首。`;
+          }
+        }
+      } catch {
+        // Ignore network timeout on auxiliary catalog lookup
+      }
+
+      const promptText = [
+        `请为黑胶藏家整理专辑《${cleanTitle}》（艺人：${cleanArtist || "未知"}${year ? `，年份：${year}` : ""}${label ? `，厂牌：${label}` : ""}${genre ? `，流派：${genre}` : ""}）的「全网检索综合摘要」。`,
+        itunesHint,
+        "要求用简洁精准的中文输出以下 4 个字段（纯 JSON）：",
+        "1. headline: 一句话专辑核心定位（15~28字）。",
+        "2. overview: 2~3句发行背景、制作阵容或音乐风格历史评价（尽量具体真实，不确定处如实标注）。",
+        "3. pressingNotes: 1~2句黑胶压制版本、声音质感或收藏看点。",
+        "4. listeningGuide: 1句适合搭配的聆听氛围、切入曲目或听感提示。",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const ext = getExternalAiConfig(req);
+      let parsed: Record<string, unknown>;
+      if (ext) {
+        parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
+          systemInstruction:
+            "你是黑胶唱片百科与检索编辑。严格输出合法纯 JSON，禁止输出 markdown 代码块。",
+          parts: [{ text: promptText }],
+          schemaExample:
+            '{"headline":"一句话定位","overview":"2到3句发行背景","pressingNotes":"压片与音质特点","listeningGuide":"聆听建议"}',
+        });
+      } else {
+        const ai = getGeminiClient(req);
+        const response = await generateContentWithRetry(ai, {
+          model: MODEL_ID,
+          contents: promptText,
+          config: {
+            systemInstruction:
+              "你是黑胶唱片百科与检索编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程或 markdown 代码块。",
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                overview: { type: Type.STRING },
+                pressingNotes: { type: Type.STRING },
+                listeningGuide: { type: Type.STRING },
+              },
+              required: ["headline", "overview", "pressingNotes", "listeningGuide"],
+            },
+          },
+        });
+        parsed = parseModelJson<Record<string, unknown>>(response.text);
+      }
+
+      res.json({
+        headline: String(parsed.headline || `${cleanTitle} 专辑概览`),
+        overview: String(parsed.overview || ""),
+        pressingNotes: String(parsed.pressingNotes || ""),
+        listeningGuide: String(parsed.listeningGuide || ""),
+        searchQuery,
+        sources,
+        generatedAt: Date.now(),
+      });
     } catch (err) {
       const { status, message } = extractApiError(err);
       res.status(status).json({ error: message });

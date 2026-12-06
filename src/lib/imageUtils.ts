@@ -14,31 +14,47 @@ export async function compressImageFile(
   quality = 0.82
 ): Promise<CompressedImageResult> {
   const objectUrl = URL.createObjectURL(file);
+  let img: HTMLImageElement;
   try {
-    const img = await loadImage(objectUrl);
-    const { width, height } = calculateFitDimensions(img.width, img.height, maxDimension);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("无法创建图像压缩画布。");
+    try {
+      img = await loadImage(objectUrl);
+    } catch {
+      const dataUrl = await readBlobAsDataUrl(file);
+      img = await loadImage(dataUrl);
     }
-
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const mimeType = "image/jpeg";
-    const dataUrl = canvas.toDataURL(mimeType, quality);
-    const base64 = dataUrl.split(",")[1] || "";
-
-    return { dataUrl, base64, mimeType };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+
+  const { width, height } = calculateFitDimensions(img.width, img.height, maxDimension);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("无法创建图像压缩画布。");
+  }
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  const mimeType = "image/jpeg";
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const base64 = dataUrl.split(",")[1] || "";
+
+  return { dataUrl, base64, mimeType };
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("无法读取所选图片文件。"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export function compressVideoFrame(

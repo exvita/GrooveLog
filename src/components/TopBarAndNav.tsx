@@ -1,4 +1,4 @@
-import { BarChart3, Camera, Disc3, ImagePlus, Settings, Sparkles, Users } from "lucide-react";
+import { BarChart3, Camera, Disc3, Edit3, ImagePlus, Settings, Sparkles, Users } from "lucide-react";
 import { useRef } from "react";
 import type { ChangeEvent } from "react";
 import type { NavTab } from "../types/vinyl";
@@ -6,8 +6,8 @@ import type { NavTab } from "../types/vinyl";
 interface TopBarAndNavProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
-  onOpenAlbumCapture: () => void;
-  onDirectCameraFile: (file: File) => void;
+  onOpenManualCapture: () => void;
+  onDirectImageFile: (file: File) => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; desktopLabel: string; mobileLabel: string; icon: typeof Disc3 }> = [
@@ -21,27 +21,38 @@ const NAV_ITEMS: Array<{ id: NavTab; desktopLabel: string; mobileLabel: string; 
 export function TopBarAndNav({
   activeTab,
   onSelectTab,
-  onOpenAlbumCapture,
-  onDirectCameraFile,
+  onOpenManualCapture,
+  onDirectImageFile,
 }: TopBarAndNavProps) {
   const directCameraInputRef = useRef<HTMLInputElement>(null);
+  const directAlbumInputRef = useRef<HTMLInputElement>(null);
 
-  function handleCameraFileChange(e: ChangeEvent<HTMLInputElement>) {
+  function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (file) {
-      onDirectCameraFile(file);
+      onDirectImageFile(file);
     }
   }
 
   return (
     <>
+      {/* Direct Camera Capture Input */}
       <input
         ref={directCameraInputRef}
         type="file"
         accept="image/*"
         capture="environment"
-        onChange={handleCameraFileChange}
+        onChange={handleFileChange}
+        className="hidden"
+      />
+
+      {/* Direct Album / File Picker Input (triggers native OS Photo Library / Camera / Files menu directly) */}
+      <input
+        ref={directAlbumInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileChange}
         className="hidden"
       />
 
@@ -85,11 +96,20 @@ export function TopBarAndNav({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenAlbumCapture}
+              onClick={onOpenManualCapture}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#5B6270] hover:text-[#111318] text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              <span>手动录入</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => directAlbumInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318] text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
             >
               <ImagePlus className="w-4 h-4 text-[#5B6270] shrink-0" />
-              <span>相册 / 手动</span>
+              <span>相册上传</span>
             </button>
 
             <button
@@ -117,8 +137,8 @@ export function TopBarAndNav({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={onOpenAlbumCapture}
-            aria-label="从相册上传或手动添加"
+            onClick={() => directAlbumInputRef.current?.click()}
+            aria-label="从相册或文件选择封面"
             className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white active:bg-[#EBEDF0] text-[#111318] text-xs font-medium whitespace-nowrap shrink-0"
           >
             <ImagePlus className="w-3.5 h-3.5 text-[#5B6270] shrink-0" />

@@ -18,20 +18,23 @@ import {
   convertDataUrlToSquareWebp,
   rotateImageDataUrl,
 } from "../lib/imageUtils";
+import { DEFAULT_DISC_COLOR_ID } from "../lib/discColors";
 import type {
+  DatabaseTier,
   IdentifiedAlbum,
   MusicPlatformLinks,
   TrackItem,
   VinylRecord,
 } from "../types/vinyl";
-import { CoverImage } from "./CoverImage";
 import { StarRating } from "./StarRating";
+import { CoverWithHalfVinyl, DiscColorSelectorGrid } from "./VinylDiscPreview";
 
 interface CaptureDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveVinyl: (record: Omit<VinylRecord, "id" | "createdAt">) => Promise<void>;
   initialFile?: File | null;
+  initialManual?: boolean;
   onConsumeInitialFile?: () => void;
   prefillAlbum?: {
     title?: string;
@@ -76,11 +79,13 @@ export function CaptureDrawer({
   onClose,
   onSaveVinyl,
   initialFile,
+  initialManual = false,
   onConsumeInitialFile,
   prefillAlbum,
 }: CaptureDrawerProps) {
   const [step, setStep] = useState<CaptureStep>("choose");
   const [rotateCandidate, setRotateCandidate] = useState<ImageCandidate | null>(null);
+  const [isLoadingPhoto, setIsLoadingPhoto] = useState(false);
   const [isRotating, setIsRotating] = useState(false);
 
   // Ephemeral preview only while AI is scanning; discarded when official cover matches
@@ -89,6 +94,9 @@ export function CaptureDrawer({
   const [officialCoverSource, setOfficialCoverSource] = useState("");
   const [userWebpCover, setUserWebpCover] = useState("");
   const [isMatchingCover, setIsMatchingCover] = useState(false);
+  const [matchingTier, setMatchingTier] = useState<DatabaseTier | null>(null);
+  const [activeTier, setActiveTier] = useState<DatabaseTier>("top1");
+  const [activeTierLabel, setActiveTierLabel] = useState("Top 1 · Apple Music / iTunes");
   const [coverMatchNotice, setCoverMatchNotice] = useState<string | null>(null);
   const [identifyError, setIdentifyError] = useState<string | null>(null);
   const [aiSummary, setAiSummary] = useState("");
@@ -103,6 +111,7 @@ export function CaptureDrawer({
   const [label, setLabel] = useState("");
   const [format, setFormat] = useState(COMMON_FORMATS[0]);
   const [rating, setRating] = useState<number | undefined>(undefined);
+  const [discColor, setDiscColor] = useState<string>(DEFAULT_DISC_COLOR_ID);
   const [moodTagsText, setMoodTagsText] = useState("");
   const [keyTracksText, setKeyTracksText] = useState("");
   const [tracklist, setTracklist] = useState<TrackItem[]>([]);
@@ -113,56 +122,76 @@ export function CaptureDrawer({
 
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const pendingScanRef = useRef<ImageCandidate | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // Reset form state ONLY on closed -> open transition (never when initialFile clears)
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
       pendingScanRef.current = null;
       setRotateCandidate(null);
+      setIsLoadingPhoto(false);
       setIdentifyingPreviewUrl("");
       setUserWebpCover("");
       return;
     }
 
-    pendingScanRef.current = null;
-    setRotateCandidate(null);
-    setIsRotating(false);
-    setIdentifyingPreviewUrl("");
-    setOfficialCoverImage("");
-    setOfficialCoverSource("");
-    setUserWebpCover("");
-    setIsMatchingCover(false);
-    setCoverMatchNotice(null);
-    setIdentifyError(null);
-    setAiSummary("");
-    setConfidence("");
-    setTitle(prefillAlbum?.title || "");
-    setArtist(prefillAlbum?.artist || "");
-    setYear(prefillAlbum?.year || "");
-    setGenre(prefillAlbum?.genre || "Jazz");
-    setLabel("");
-    setFormat(COMMON_FORMATS[0]);
-    setRating(undefined);
-    setMoodTagsText("");
-    setKeyTracksText("");
-    setTracklist([]);
-    setMusicLinks({});
-    setNotes("");
-    const prefillComp = Boolean(
-      prefillAlbum?.isCompilation ||
-        prefillAlbum?.seriesName ||
-        (prefillAlbum?.artist && isVariousArtists(prefillAlbum.artist))
-    );
-    setIsCompilation(prefillComp);
-    setSeriesName(prefillAlbum?.seriesName || "");
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      pendingScanRef.current = null;
+      setRotateCandidate(null);
+      setIsLoadingPhoto(Boolean(initialFile));
+      setIsRotating(false);
+      setIdentifyingPreviewUrl("");
+      setOfficialCoverImage("");
+      setOfficialCoverSource("");
+      setUserWebpCover("");
+      setIsMatchingCover(false);
+      setMatchingTier(null);
+      setActiveTier("top1");
+      setActiveTierLabel("Top 1 · Apple Music / iTunes");
+      setCoverMatchNotice(null);
+      setIdentifyError(null);
+      setAiSummary("");
+      setConfidence("");
+      setTitle(prefillAlbum?.title || "");
+      setArtist(prefillAlbum?.artist || "");
+      setYear(prefillAlbum?.year || "");
+      setGenre(prefillAlbum?.genre || "Jazz");
+      setLabel("");
+      setFormat(COMMON_FORMATS[0]);
+      setRating(undefined);
+      setDiscColor(DEFAULT_DISC_COLOR_ID);
+      setMoodTagsText("");
+      setKeyTracksText("");
+      setTracklist([]);
+      setMusicLinks({});
+      setNotes("");
+      const prefillComp = Boolean(
+        prefillAlbum?.isCompilation ||
+          prefillAlbum?.seriesName ||
+          (prefillAlbum?.artist && isVariousArtists(prefillAlbum.artist))
+      );
+      setIsCompilation(prefillComp);
+      setSeriesName(prefillAlbum?.seriesName || "");
 
-    if (initialFile) {
-      const fileToProcess = initialFile;
-      onConsumeInitialFile?.();
-      void loadCandidateFile(fileToProcess);
-    } else {
-      setStep("choose");
+      if (initialFile) {
+        setStep("rotate");
+      } else if (initialManual) {
+        setStep("review");
+      } else {
+        setStep("choose");
+      }
     }
-  }, [isOpen, prefillAlbum, initialFile]);
+  }, [isOpen, prefillAlbum, initialManual, initialFile]);
+
+  // Process initialFile cleanly in its own effect so clearing it doesn't reset step
+  useEffect(() => {
+    if (!isOpen || !initialFile) return;
+    const fileToProcess = initialFile;
+    onConsumeInitialFile?.();
+    void loadCandidateFile(fileToProcess);
+  }, [isOpen, initialFile]);
 
   useEffect(() => {
     return () => {
@@ -172,6 +201,8 @@ export function CaptureDrawer({
 
   async function loadCandidateFile(file: File) {
     setIdentifyError(null);
+    setIsLoadingPhoto(true);
+    setStep("rotate");
     try {
       const compressed = await compressImageFile(file);
       const candidate: ImageCandidate = {
@@ -181,10 +212,11 @@ export function CaptureDrawer({
       };
       pendingScanRef.current = candidate;
       setRotateCandidate(candidate);
-      setStep("rotate");
     } catch (err) {
       setIdentifyError(err instanceof Error ? err.message : "图片处理失败，请更换一张照片。");
       setStep("choose");
+    } finally {
+      setIsLoadingPhoto(false);
     }
   }
 
@@ -215,13 +247,26 @@ export function CaptureDrawer({
     }
   }
 
-  async function runVisionIdentify(dataUrl: string, base64: string, mimeType: string) {
+  const TIER_LABEL_MAP: Record<DatabaseTier, string> = {
+    top1: "Top 1 · Apple Music / iTunes",
+    top2: "Top 2 · Deezer 全球专辑库",
+    top3: "Top 3 · MusicBrainz 实体档案库",
+  };
+
+  async function runVisionIdentify(
+    dataUrl: string,
+    base64: string,
+    mimeType: string,
+    databaseTier: DatabaseTier = "top1"
+  ) {
     pendingScanRef.current = { dataUrl, base64, mimeType };
     setIdentifyingPreviewUrl(dataUrl);
     setOfficialCoverImage("");
     setOfficialCoverSource("");
     setUserWebpCover("");
     setCoverMatchNotice(null);
+    setActiveTier(databaseTier);
+    setActiveTierLabel(TIER_LABEL_MAP[databaseTier]);
     setStep("identifying");
     setIdentifyError(null);
 
@@ -237,6 +282,7 @@ export function CaptureDrawer({
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
+          databaseTier,
           hint: hintParts.join("；") || undefined,
         }),
       });
@@ -268,6 +314,8 @@ export function CaptureDrawer({
       setConfidence(result.confidence || "");
       setIsCompilation(detectedComp);
       setSeriesName(result.seriesName || prefillAlbum?.seriesName || "");
+      if (result.matchedDatabase) setActiveTier(result.matchedDatabase);
+      if (result.matchedDatabaseLabel) setActiveTierLabel(result.matchedDatabaseLabel);
 
       setIdentifyingPreviewUrl("");
       if (result.officialCoverImage) {
@@ -282,8 +330,8 @@ export function CaptureDrawer({
         setUserWebpCover(fallbackWebp);
         setCoverMatchNotice(
           result.officialCoverRejectedReason
-            ? `${result.officialCoverRejectedReason} 已将您的照片转为 800×800 WebP 封面保存。`
-            : "未找到同版一致的官方原图，已将您的照片裁剪压缩为 800×800 WebP 作为封面保存。"
+            ? `${result.officialCoverRejectedReason} 当前封面已转为 800×800 WebP 暂存，你也可点击下方切换 Top 2 / Top 3 数据库再次匹配。`
+            : "Top 1 暂未找到同版官方原图，已将您的照片转为 800×800 WebP 封面；也可尝试下方 Top 2 / Top 3 数据库再次匹配。"
         );
       }
       setStep("review");
@@ -304,23 +352,32 @@ export function CaptureDrawer({
     }
   }
 
-  async function handleMatchOfficialCover() {
+  async function handleMatchDatabaseTier(databaseTier: DatabaseTier = "top1") {
+    const refScan = pendingScanRef.current;
     if (!title.trim()) {
+      if (refScan) {
+        await runVisionIdentify(refScan.dataUrl, refScan.base64, refScan.mimeType, databaseTier);
+        return;
+      }
       setCoverMatchNotice("请先填写专辑名称后再匹配官方封面。");
       return;
     }
+
     setIsMatchingCover(true);
+    setMatchingTier(databaseTier);
+    setActiveTier(databaseTier);
+    setActiveTierLabel(TIER_LABEL_MAP[databaseTier]);
     setCoverMatchNotice(null);
     try {
-      const refScan = pendingScanRef.current;
       const bodyPayload = {
         title: title.trim(),
         artist: artist.trim(),
         year: year.trim(),
         isCompilation,
         seriesName: seriesName.trim(),
+        databaseTier,
       };
-      const [res, enrichRes] = await Promise.all([
+      const fetchCover = () =>
         apiFetch("/api/vinyl/official-cover", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -329,24 +386,56 @@ export function CaptureDrawer({
             referenceImageBase64: refScan?.base64,
             referenceMimeType: refScan?.mimeType,
           }),
-        }),
+        });
+      const fetchEnrich = () =>
         apiFetch("/api/vinyl/enrich", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(bodyPayload),
-        }).catch(() => null),
-      ]);
+        }).catch(() => null);
 
+      const [res, enrichRes] =
+        databaseTier === "top3"
+          ? [await fetchCover(), await fetchEnrich()]
+          : await Promise.all([fetchCover(), fetchEnrich()]);
+
+      let gotNewTracks = false;
       if (enrichRes && enrichRes.ok) {
         const enrichPayload = (await enrichRes.json()) as {
           musicLinks?: MusicPlatformLinks;
           tracklist?: TrackItem[];
+          resolvedYear?: string;
+          resolvedLabel?: string;
         };
         if (enrichPayload.musicLinks) {
-          setMusicLinks(enrichPayload.musicLinks);
+          setMusicLinks((prev) => {
+            const pick = (incoming?: string, existing?: string) => {
+              if (!incoming) return existing;
+              const isFallback =
+                incoming.includes("search?term=") ||
+                incoming.includes("/search/m/") ||
+                incoming.includes("/ryqq/search");
+              if (isFallback && existing && !existing.includes("search")) {
+                return existing;
+              }
+              return incoming;
+            };
+            return {
+              appleMusic: pick(enrichPayload.musicLinks?.appleMusic, prev.appleMusic),
+              netease: pick(enrichPayload.musicLinks?.netease, prev.netease),
+              qqMusic: pick(enrichPayload.musicLinks?.qqMusic, prev.qqMusic),
+            };
+          });
         }
         if (Array.isArray(enrichPayload.tracklist) && enrichPayload.tracklist.length > 0) {
           setTracklist(enrichPayload.tracklist);
+          gotNewTracks = true;
+        }
+        if (!year.trim() && enrichPayload.resolvedYear) {
+          setYear(enrichPayload.resolvedYear);
+        }
+        if (!label.trim() && enrichPayload.resolvedLabel) {
+          setLabel(enrichPayload.resolvedLabel);
         }
       }
 
@@ -355,18 +444,24 @@ export function CaptureDrawer({
         source?: string;
         visualVerified?: boolean;
         rejectedReason?: string;
+        matchedDatabaseLabel?: string;
         error?: string;
       };
       if (!res.ok) {
         throw new Error(payload.error || "官方封面匹配失败，请稍后再试。");
       }
+      if (payload.matchedDatabaseLabel) {
+        setActiveTierLabel(payload.matchedDatabaseLabel);
+      }
       if (payload.coverImage) {
         setOfficialCoverImage(payload.coverImage);
         setOfficialCoverSource(payload.source || "");
-        setCoverMatchNotice(null);
+        setCoverMatchNotice(
+          gotNewTracks
+            ? `已通过 ${TIER_LABEL_MAP[databaseTier]} 成功匹配高清封面与完整曲目单。`
+            : null
+        );
       } else {
-        setOfficialCoverImage("");
-        setOfficialCoverSource("");
         if (!userWebpCover && refScan?.dataUrl) {
           const fallbackWebp = await convertDataUrlToSquareWebp(
             refScan.dataUrl,
@@ -377,18 +472,17 @@ export function CaptureDrawer({
         }
         setCoverMatchNotice(
           payload.rejectedReason
-            ? `${payload.rejectedReason}${userWebpCover || refScan ? " 当前将继续使用您的 800×800 WebP 封面。" : ""}`
-            : userWebpCover || refScan
-              ? "未找到同版一致的官方封面，将继续使用您的 800×800 WebP 封面。"
-              : "暂未找到完全匹配的官方封面，可微调专辑名称或艺术家后重试。"
+            ? `${payload.rejectedReason}${gotNewTracks ? "（已从该库补充完整曲目单）" : ""}`
+            : `${TIER_LABEL_MAP[databaseTier]} 暂未找到完全匹配的官方封面${gotNewTracks ? "（已从该库补充完整曲目单）" : ""}，可选择其他 Top 数据库再试。`
         );
       }
     } catch (err) {
       setCoverMatchNotice(
-        err instanceof Error ? err.message : "官方封面检索失败，请稍后重试。"
+        err instanceof Error ? err.message : "数据库检索失败，请稍后重试。"
       );
     } finally {
       setIsMatchingCover(false);
+      setMatchingTier(null);
     }
   }
 
@@ -442,6 +536,7 @@ export function CaptureDrawer({
         lastPlayedAt: null,
         notes: notes.trim(),
         rating,
+        discColor: discColor || DEFAULT_DISC_COLOR_ID,
         isCompilation: finalIsCompilation,
         seriesName: seriesName.trim() || undefined,
       });
@@ -546,74 +641,82 @@ export function CaptureDrawer({
             </div>
           )}
 
-          {step === "rotate" && rotateCandidate && (
-            <div className="space-y-5 flex flex-col items-center">
-              <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-2xl overflow-hidden border border-[#E2E5EA] bg-[#F6F7F8] flex items-center justify-center">
-                <img
-                  src={rotateCandidate.dataUrl}
-                  alt="黑胶封面方向校对预览"
-                  className="w-full h-full object-contain"
-                />
+          {step === "rotate" && (
+            isLoadingPhoto || !rotateCandidate ? (
+              <div className="py-14 flex flex-col items-center justify-center text-center">
+                <Loader2 className="w-7 h-7 text-[#2557D6] animate-spin mb-3" />
+                <p className="text-sm font-medium text-[#111318]">正在读取并处理拍摄的照片...</p>
               </div>
+            ) : (
+              <div className="space-y-5 flex flex-col items-center">
+                <div className="w-64 h-64 sm:w-72 sm:h-72 rounded-2xl overflow-hidden border border-[#E2E5EA] bg-[#F6F7F8] flex items-center justify-center">
+                  <img
+                    src={rotateCandidate.dataUrl}
+                    alt="黑胶封面方向校对预览"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
 
-              <div className="flex items-center justify-center gap-2.5 flex-wrap">
-                <button
-                  type="button"
-                  disabled={isRotating}
-                  onClick={() => void handleRotateCandidate(-90)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>向左转 90°</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isRotating}
-                  onClick={() => void handleRotateCandidate(90)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCw className="w-4 h-4" />
-                  <span>向右转 90°</span>
-                </button>
-              </div>
-
-              <div className="w-full pt-3 border-t border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center justify-center gap-2.5 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => galleryInputRef.current?.click()}
-                    className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                    disabled={isRotating}
+                    onClick={() => void handleRotateCandidate(-90)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <ImagePlus className="w-4 h-4" />
-                    <span>换一张</span>
+                    <RotateCcw className="w-4 h-4" />
+                    <span>向左转 90°</span>
                   </button>
+
                   <button
                     type="button"
-                    onClick={enterManualMode}
-                    className="min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] cursor-pointer"
+                    disabled={isRotating}
+                    onClick={() => void handleRotateCandidate(90)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-sm font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    手动录入
+                    <RotateCw className="w-4 h-4" />
+                    <span>向右转 90°</span>
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={isRotating}
-                  onClick={() =>
-                    void runVisionIdentify(
-                      rotateCandidate.dataUrl,
-                      rotateCandidate.base64,
-                      rotateCandidate.mimeType
-                    )
-                  }
-                  className="min-h-[44px] px-5 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>开始识图</span>
-                </button>
+                <div className="w-full pt-3 border-t border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span>换一张</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={enterManualMode}
+                      className="min-h-[44px] px-3 py-2 rounded-lg text-xs sm:text-sm font-medium text-[#5B6270] hover:text-[#111318] cursor-pointer"
+                    >
+                      手动录入
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isRotating}
+                    onClick={() =>
+                      void runVisionIdentify(
+                        rotateCandidate.dataUrl,
+                        rotateCandidate.base64,
+                        rotateCandidate.mimeType,
+                        "top1"
+                      )
+                    }
+                    className="min-h-[44px] px-5 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    <span>开始识图（默认 Top 1）</span>
+                  </button>
+                </div>
               </div>
-            </div>
+            )
           )}
 
           {step === "identifying" && (
@@ -628,39 +731,44 @@ export function CaptureDrawer({
                 </div>
               )}
               <Loader2 className="w-7 h-7 text-[#2557D6] animate-spin mb-3" />
-              <p className="text-base font-semibold text-[#111318]">正在识别封面并匹配同版官方原图</p>
+              <p className="text-base font-semibold text-[#111318] leading-snug">
+                正在识别封面并匹配
+                <span className="block mt-1 text-[#2557D6]">{activeTierLabel}</span>
+              </p>
               <p className="text-sm text-[#5B6270] mt-1">
-                若找到同版高清官方图将自动替换并丢弃原图；若无官方原图则保留 800×800 WebP 封面
+                默认优先查询 Top 1 数据库；若未匹配到官方封面或曲目，可在确认页一键切换 Top 2 / Top 3 数据库重试
               </p>
             </div>
           )}
 
           {step === "review" && (
             <form id="vinyl-save-form" onSubmit={handleSubmit} className="space-y-4">
-              <div className="flex flex-col sm:flex-row gap-4 items-start">
-                <div className="w-32 h-32 sm:w-36 sm:h-36 shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#F6F7F8] relative">
-                  <CoverImage
-                    src={officialCoverImage || userWebpCover}
-                    alt={title ? `${title} 封面` : "专辑封面预览"}
-                    title={title || "待匹配封面"}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
+              <div className="space-y-3">
+                <CoverWithHalfVinyl
+                  coverImage={officialCoverImage || userWebpCover}
+                  alt={title ? `${title} 封面` : "专辑封面预览"}
+                  title={title || "待匹配封面"}
+                  discColor={discColor}
+                  onChangeColor={setDiscColor}
+                />
 
-                <div className="flex-1 min-w-0 space-y-2">
+                <div className="min-w-0 space-y-2.5">
                   {officialCoverImage ? (
                     <div className="text-xs text-[#1D46B3] bg-[#EEF4FF] border border-[#D4E2FC] rounded-lg px-3 py-2">
-                      已匹配与拍摄版画面一致的高清官方封面
-                      {officialCoverSource ? `（来源：${officialCoverSource}）` : ""}
-                      ，拍照原图不会保存。
+                      已从 <span className="font-semibold">{activeTierLabel}</span>
+                      {officialCoverSource && !activeTierLabel.includes(officialCoverSource)
+                        ? `（${officialCoverSource}）`
+                        : ""}{" "}
+                      匹配高清官方封面，拍照原图不会保存。
                     </div>
                   ) : userWebpCover ? (
                     <div className="text-xs text-[#374151] bg-[#F6F7F8] border border-[#E2E5EA] rounded-lg px-3 py-2">
-                      {coverMatchNotice || "未找到同版官方原图，已将您的拍照压缩为 800×800 WebP 封面保存。"}
+                      {coverMatchNotice ||
+                        `${activeTierLabel} 暂未找到同版官方原图，已将您的拍照压缩为 800×800 WebP 封面。`}
                     </div>
                   ) : (
                     <div className="text-xs text-[#5B6270] bg-[#F6F7F8] border border-[#E2E5EA] rounded-lg px-3 py-2">
-                      {coverMatchNotice || "填写专辑名称与艺术家后可匹配官方封面。"}
+                      {coverMatchNotice || "填写专辑名称与艺术家后可匹配官方封面与曲目单。"}
                     </div>
                   )}
 
@@ -673,31 +781,63 @@ export function CaptureDrawer({
                     </div>
                   )}
 
-                  {(tracklist.length > 0 ||
-                    musicLinks.appleMusic ||
-                    musicLinks.netease ||
-                    musicLinks.qqMusic) && (
+                  {tracklist.length > 0 && (
                     <p className="text-xs text-[#15803D] font-medium tabular-nums">
-                      ✓ 已匹配网易云 / QQ音乐 / Apple Music 链接
-                      {tracklist.length > 0 ? ` · 并缓存 ${tracklist.length} 首完整曲目单` : ""}
+                      ✓ 已匹配并本地缓存 {tracklist.length} 首完整曲目单
                     </p>
                   )}
 
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleMatchOfficialCover()}
-                      disabled={isMatchingCover || !title.trim()}
-                      className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {isMatchingCover ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      <span>{officialCoverImage ? "重新匹配官方封面" : "匹配官方封面"}</span>
-                    </button>
+                  {/* Top 3 Database Selector & Retry Panel */}
+                  <div className="p-3 rounded-xl bg-[#F9FAFB] border border-[#E2E5EA] space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-[#111318]">
+                        资料匹配数据库（默认 Top 1）
+                      </span>
+                      <span className="text-[11px] font-medium text-[#2557D6]">
+                        当前：{activeTierLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5B6270] leading-relaxed">
+                      若默认 Top 1 未匹配到封面或完整曲目，可点击下方切换 Top 2 / Top 3 数据库再次扫描匹配：
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { tier: "top1", title: "Top 1 · Apple Music", sub: "主流专辑与曲目库" },
+                          { tier: "top2", title: "Top 2 · Deezer", sub: "国际高覆盖数字库" },
+                          { tier: "top3", title: "Top 3 · MusicBrainz", sub: "实体黑胶 / 绝版库" },
+                        ] as const
+                      ).map((opt) => {
+                        const isBusy = isMatchingCover && matchingTier === opt.tier;
+                        const isActive = activeTier === opt.tier;
+                        return (
+                          <button
+                            key={opt.tier}
+                            type="button"
+                            disabled={isMatchingCover || (!title.trim() && !pendingScanRef.current)}
+                            onClick={() => void handleMatchDatabaseTier(opt.tier)}
+                            className={`min-h-[42px] px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-between gap-1.5 ${
+                              isActive
+                                ? "bg-[#EEF4FF] border-[#2557D6] text-[#1D46B3]"
+                                : "bg-white border-[#E2E5EA] hover:bg-[#F6F7F8] text-[#111318]"
+                            }`}
+                          >
+                            <span className="min-w-0">
+                              <span className="block text-xs font-semibold truncate">
+                                {opt.title}
+                              </span>
+                              <span className="block text-[10px] opacity-75 truncate">
+                                {opt.sub}
+                              </span>
+                            </span>
+                            {isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
+                  <div className="flex flex-wrap gap-2">
                     {pendingScanRef.current && (
                       <button
                         type="button"
@@ -726,6 +866,8 @@ export function CaptureDrawer({
                   </div>
                 </div>
               </div>
+
+              <DiscColorSelectorGrid value={discColor} onChange={setDiscColor} />
 
               <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-center justify-between gap-3 flex-wrap">
                 <span className="text-xs font-medium text-[#111318]">我的评分（可选）</span>

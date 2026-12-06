@@ -555,6 +555,11 @@ export function ArtistProfileView({
     return checklistItems;
   }, [checklistItems, checklistFilter]);
 
+  const compilationCount = useMemo(
+    () => vinyls.filter((v) => isCompilationVinyl(v)).length,
+    [vinyls]
+  );
+
   // Mode B: Artist Detail (Biography + Milestones + Discography Checklist)
   if (selectedArtistName) {
     const activeDeleteKey = activeProfile?.artistKey || normalizeArtistKey(selectedArtistName);
@@ -1156,15 +1161,28 @@ export function ArtistProfileView({
               </div>
             </div>
           </div>
+        ) : !fetchError ? (
+          <div className="mt-8 py-16 bg-white border border-[#E2E5EA] rounded-2xl flex flex-col items-center text-center px-4">
+            <Loader2 className="w-8 h-8 text-[#2557D6] animate-spin mb-3" />
+            <h2 className="font-display text-lg font-semibold text-[#111318]">
+              正在准备 {selectedArtistName} 的档案资料
+            </h2>
+            <p className="text-sm text-[#5B6270] mt-1">
+              若长时间未自动加载，请点击下方按钮手动重试
+            </p>
+            <button
+              type="button"
+              onClick={() => void fetchArtistProfile(selectedArtistName, true)}
+              className="mt-4 min-h-[40px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>立即生成档案</span>
+            </button>
+          </div>
         ) : null}
       </section>
     );
   }
-
-  const compilationCount = useMemo(
-    () => vinyls.filter((v) => isCompilationVinyl(v)).length,
-    [vinyls]
-  );
 
   // Mode S: Compilation Series Catalog & Cover-to-Table Checklist
   if (selectedSeriesTarget || (!selectedArtistName && subMode === "series")) {

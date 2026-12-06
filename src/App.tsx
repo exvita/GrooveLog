@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AmbientEffects } from "./components/AmbientEffects";
 import { ApiSettingsModal } from "./components/ApiSettingsModal";
 import { ArtistProfileView } from "./components/ArtistProfileView";
 import { BackupModal } from "./components/BackupModal";
@@ -12,7 +13,22 @@ import { StatsView } from "./components/StatsView";
 import { TopBarAndNav } from "./components/TopBarAndNav";
 import { VinylDetailDrawer } from "./components/VinylDetailDrawer";
 import { VinylShelfView } from "./components/VinylShelfView";
-import { apiFetch, hasCustomApiConfig } from "./lib/apiClient";
+import {
+  apiFetch,
+  getActiveApiSummaryLabel,
+  hasCustomApiConfig,
+} from "./lib/apiClient";
+import {
+  applyThemeToDocument,
+  clearThemeMedia,
+  getDefaultThemeSettings,
+  getThemeMedia,
+  loadThemeSettings,
+  saveThemeMedia,
+  saveThemeSettings,
+  themeAudioController,
+} from "./lib/theme";
+import type { ThemeSettings } from "./lib/theme";
 import {
   addListeningLog,
   clearAllDatabaseStores,
@@ -85,6 +101,7 @@ export default function App() {
 
   const [isCaptureOpen, setIsCaptureOpen] = useState(false);
   const [pendingCaptureFile, setPendingCaptureFile] = useState<File | null>(null);
+  const [isManualCapture, setIsManualCapture] = useState(false);
   const [capturePrefill, setCapturePrefill] = useState<{
     title?: string;
     artist?: string;
@@ -96,9 +113,87 @@ export default function App() {
   const [isBackupOpen, setIsBackupOpen] = useState(false);
   const [isApiSettingsOpen, setIsApiSettingsOpen] = useState(false);
   const [hasCustomApi, setHasCustomApi] = useState(() => hasCustomApiConfig());
+  const [apiSummaryLabel, setApiSummaryLabel] = useState(() =>
+    getActiveApiSummaryLabel()
+  );
+
+  const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() =>
+    loadThemeSettings()
+  );
+  const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
+  const [systemDarkTick, setSystemDarkTick] = useState(0);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const vinylsRef = useRef<VinylRecord[]>([]);
+
+  const resolvedPalette = applyThemeToDocument(themeSettings);
+
+  useEffect(() => {
+    saveThemeSettings(themeSettings);
+    applyThemeToDocument(themeSettings);
+    if (customBgUrl && themeSettings.hasCustomBgImage) {
+      document.documentElement.setAttribute("data-has-bg", "true");
+    } else {
+      document.documentElement.removeAttribute("data-has-bg");
+    }
+  }, [themeSettings, customBgUrl, systemDarkTick]);
+
+  useEffect(() => {
+    const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mql) return;
+    const onChange = () => setSystemDarkTick((t) => t + 1);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([getThemeMedia("bgImage"), getThemeMedia("audio")]).then(
+      ([bg, audio]) => {
+        if (!active) return;
+        setCustomBgUrl(bg);
+        setCustomAudioUrl(audio);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    themeAudioController.sync({
+      enabled: themeSettings.musicEnabled,
+      volume: themeSettings.musicVolume,
+      preset: themeSettings.preset,
+      solarSeason: resolvedPalette.solarTerm.season,
+      customAudioUrl: themeSettings.hasCustomAudio ? customAudioUrl : null,
+    });
+  }, [
+    themeSettings.musicEnabled,
+    themeSettings.musicVolume,
+    themeSettings.preset,
+    themeSettings.hasCustomAudio,
+    resolvedPalette.solarTerm.season,
+    customAudioUrl,
+  ]);
+
+  useEffect(() => {
+    if (!themeSettings.musicEnabled) return;
+    const handleUnlock = () => {
+      themeAudioController.unlock();
+    };
+    window.addEventListener("pointerdown", handleUnlock, { passive: true });
+    window.addEventListener("keydown", handleUnlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleUnlock);
+      window.removeEventListener("keydown", handleUnlock);
+    };
+  }, [themeSettings.musicEnabled]);
+
+  useEffect(() => {
+    return () => themeAudioController.stopAll();
+  }, []);
 
   useEffect(() => {
     vinylsRef.current = vinyls;
@@ -408,6 +503,43 @@ export default function App() {
     showToast("唱片档案已更新");
   }
 
+  async function handleBatchUpdateGenres(
+    sourceGenres: string[],
+    targetGenre: string
+  ): Promise<number> {
+    const cleanTarget = targetGenre.trim();
+    if (!cleanTarget || sourceGenres.length === 0) return 0;
+
+    const sourceSet = new Set(sourceGenres);
+    const updatedRecords: VinylRecord[] = [];
+    const nextVinyls = vinylsRef.current.map((v) => {
+      const currentGenre = (v.genre || "Other").trim() || "Other";
+      if (sourceSet.has(currentGenre) && currentGenre !== cleanTarget) {
+        const next = { ...v, genre: cleanTarget };
+        updatedRecords.push(next);
+        return next;
+      }
+      return v;
+    });
+
+    if (updatedRecords.length === 0) return 0;
+
+    vinylsRef.current = nextVinyls;
+    setVinyls(nextVinyls);
+    await Promise.all(updatedRecords.map((item) => saveVinyl(item)));
+
+    if (sourceGenres.length > 1) {
+      showToast(
+        `已将 ${sourceGenres.length} 个流派合并为「${cleanTarget}」（更新 ${updatedRecords.length} 张唱片）`
+      );
+    } else {
+      showToast(
+        `流派已更名为「${cleanTarget}」（更新 ${updatedRecords.length} 张唱片）`
+      );
+    }
+    return updatedRecords.length;
+  }
+
   async function handleDeleteVinyl(vinylId: string) {
     await deleteVinylAndLogs(vinylId);
     vinylsRef.current = vinylsRef.current.filter((v) => v.id !== vinylId);
@@ -650,27 +782,121 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  function handleOpenCapture(prefill?: {
-    title?: string;
-    artist?: string;
-    year?: string;
-    genre?: string;
-    isCompilation?: boolean;
-    seriesName?: string;
-  }) {
+  function handleOpenCapture(
+    prefill?: {
+      title?: string;
+      artist?: string;
+      year?: string;
+      genre?: string;
+      isCompilation?: boolean;
+      seriesName?: string;
+    },
+    manual = false
+  ) {
     setPendingCaptureFile(null);
+    setIsManualCapture(manual);
     setCapturePrefill(prefill || null);
     setIsCaptureOpen(true);
   }
 
-  function handleDirectCameraFile(file: File) {
+  function handleDirectImageFile(file: File) {
     setCapturePrefill(null);
+    setIsManualCapture(false);
     setPendingCaptureFile(file);
     setIsCaptureOpen(true);
   }
 
+  function handleUpdateTheme(updater: (prev: ThemeSettings) => ThemeSettings) {
+    setThemeSettings((prev) => updater(prev));
+  }
+
+  async function handleImportBgImage(file: File) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取图片文件失败"));
+      reader.readAsDataURL(file);
+    });
+    await saveThemeMedia("bgImage", dataUrl);
+    setCustomBgUrl(dataUrl);
+    setThemeSettings((prev) => ({
+      ...prev,
+      preset: "custom",
+      hasCustomBgImage: true,
+      customBgName: file.name,
+    }));
+  }
+
+  async function handleClearBgImage() {
+    await clearThemeMedia("bgImage");
+    setCustomBgUrl(null);
+    setThemeSettings((prev) => ({
+      ...prev,
+      hasCustomBgImage: false,
+      customBgName: "",
+    }));
+  }
+
+  async function handleImportAudio(file: File) {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("读取音频文件失败"));
+      reader.readAsDataURL(file);
+    });
+    await saveThemeMedia("audio", dataUrl);
+    setCustomAudioUrl(dataUrl);
+    setThemeSettings((prev) => ({
+      ...prev,
+      hasCustomAudio: true,
+      customAudioName: file.name,
+      musicEnabled: true,
+    }));
+  }
+
+  async function handleClearAudio() {
+    await clearThemeMedia("audio");
+    setCustomAudioUrl(null);
+    setThemeSettings((prev) => ({
+      ...prev,
+      hasCustomAudio: false,
+      customAudioName: "",
+    }));
+  }
+
+  async function handleResetTheme() {
+    await Promise.all([clearThemeMedia("bgImage"), clearThemeMedia("audio")]);
+    setCustomBgUrl(null);
+    setCustomAudioUrl(null);
+    setThemeSettings(getDefaultThemeSettings());
+  }
+
   return (
-    <div className="min-h-dvh bg-[#F6F7F8] text-[#111318] flex flex-col">
+    <div className="gl-app-shell min-h-dvh w-full overflow-x-clip bg-[#F6F7F8] text-[#111318] flex flex-col relative">
+      {customBgUrl && themeSettings.hasCustomBgImage && (
+        <div aria-hidden="true" className="fixed inset-0 pointer-events-none z-0">
+          <img
+            src={customBgUrl}
+            alt=""
+            className="w-full h-full object-cover"
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundColor: resolvedPalette.isDark
+                ? `rgba(10, 12, 16, ${themeSettings.overlayOpacity})`
+                : `rgba(246, 247, 248, ${themeSettings.overlayOpacity})`,
+            }}
+          />
+        </div>
+      )}
+
+      <div className="relative z-10 flex flex-col flex-1 min-h-dvh">
+      <AmbientEffects
+        effectType={resolvedPalette.effect}
+        enabled={themeSettings.effectsEnabled}
+        isDark={resolvedPalette.isDark}
+      />
       <TopBarAndNav
         activeTab={activeTab}
         onSelectTab={(tab) => {
@@ -680,8 +906,8 @@ export default function App() {
             setSelectedSeriesTarget(null);
           }
         }}
-        onOpenAlbumCapture={() => handleOpenCapture()}
-        onDirectCameraFile={handleDirectCameraFile}
+        onOpenManualCapture={() => handleOpenCapture(undefined, true)}
+        onDirectImageFile={handleDirectImageFile}
       />
       <OfflineBanner />
 
@@ -700,8 +926,8 @@ export default function App() {
                 onDeleteVinyl={handleDeleteVinyl}
                 onSelectArtist={handleNavigateToArtist}
                 onSelectSeries={handleNavigateToSeries}
-                onOpenAlbumCapture={() => handleOpenCapture()}
-                onDirectCameraFile={handleDirectCameraFile}
+                onOpenManualCapture={() => handleOpenCapture(undefined, true)}
+                onDirectImageFile={handleDirectImageFile}
                 onLoadSampleCollection={() => void handleLoadSampleCollection()}
                 onOpenSettings={() => setActiveTab("settings")}
               />
@@ -743,6 +969,7 @@ export default function App() {
                 logs={logs}
                 wishlist={wishlist}
                 onSelectVinyl={(v) => setSelectedVinylId(v.id)}
+                onUpdateGenres={handleBatchUpdateGenres}
               />
             )}
 
@@ -765,8 +992,16 @@ export default function App() {
                 logsCount={logs.length}
                 archivesCount={artists.length + seriesList.length}
                 hasCustomApi={hasCustomApi}
+                apiSummaryLabel={apiSummaryLabel}
                 onOpenApiSettings={() => setIsApiSettingsOpen(true)}
                 onOpenBackup={() => setIsBackupOpen(true)}
+                themeSettings={themeSettings}
+                onUpdateTheme={handleUpdateTheme}
+                onImportBgImage={handleImportBgImage}
+                onClearBgImage={handleClearBgImage}
+                onImportAudio={handleImportAudio}
+                onClearAudio={handleClearAudio}
+                onResetTheme={handleResetTheme}
               />
             )}
           </>
@@ -778,10 +1013,12 @@ export default function App() {
         onClose={() => {
           setIsCaptureOpen(false);
           setPendingCaptureFile(null);
+          setIsManualCapture(false);
           setCapturePrefill(null);
         }}
         onSaveVinyl={handleSaveNewVinyl}
         initialFile={pendingCaptureFile}
+        initialManual={isManualCapture}
         onConsumeInitialFile={() => setPendingCaptureFile(null)}
         prefillAlbum={capturePrefill}
       />
@@ -809,7 +1046,10 @@ export default function App() {
       <ApiSettingsModal
         isOpen={isApiSettingsOpen}
         onClose={() => setIsApiSettingsOpen(false)}
-        onConfigChanged={() => setHasCustomApi(hasCustomApiConfig())}
+        onConfigChanged={() => {
+          setHasCustomApi(hasCustomApiConfig());
+          setApiSummaryLabel(getActiveApiSummaryLabel());
+        }}
       />
 
       {/* Non-blocking Toast */}
@@ -822,6 +1062,7 @@ export default function App() {
           {toastMessage}
         </div>
       )}
+      </div>
     </div>
   );
 }

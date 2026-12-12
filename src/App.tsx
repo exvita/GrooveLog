@@ -18,6 +18,7 @@ import { VinylDetailDrawer } from "./components/VinylDetailDrawer";
 import { VinylShelfView } from "./components/VinylShelfView";
 import {
   apiFetch,
+  safeReadJsonResponse,
   getActiveApiSummaryLabel,
   hasCustomApiConfig,
 } from "./lib/apiClient";
@@ -213,7 +214,7 @@ export default function App() {
           body: JSON.stringify({ artistName, ownedTitles }),
         });
         if (!res.ok) return;
-        const payload = await res.json();
+        const payload = await safeReadJsonResponse<any>(res);
         const baseProfile: ArtistProfile = {
           artistKey: key,
           name: payload.name || artistName,
@@ -309,7 +310,7 @@ export default function App() {
           }),
         });
         if (!res.ok) return;
-        const payload = await res.json();
+        const payload = await safeReadJsonResponse<any>(res);
         const resolvedName = String(
           payload.seriesName || candidateName || record.title
         ).trim();

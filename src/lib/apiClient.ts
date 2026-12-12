@@ -195,17 +195,39 @@ export function getCustomApiConfig(): CustomApiConfig {
   }
 }
 
+function stripInvisibleChars(raw: string): string {
+  return raw.replace(/[\u200B-\u200D\uFEFF\u00A0\r\n\t]+/g, "").trim();
+}
+
+function sanitizeBaseUrlInput(raw: string): string {
+  const cleaned = stripInvisibleChars(raw).replace(/\/+$/, "");
+  if (!cleaned) return "";
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  return `https://${cleaned}`;
+}
+
+function isAsciiHeaderSafe(value: string): boolean {
+  // WebKit/Safari throws "The string did not match the expected pattern." if headers contain chars > 0xFF or CTLs
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code > 0xff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function saveCustomApiConfig(config: CustomApiConfig): void {
   const normalized: CustomApiConfig = {
     ...config,
-    apiBaseUrl: config.apiBaseUrl.trim().replace(/\/+$/, "").replace(/\/api$/i, ""),
-    geminiApiKey: config.geminiApiKey.trim(),
-    domesticBaseUrl: config.domesticBaseUrl.trim().replace(/\/+$/, ""),
-    domesticModel: config.domesticModel.trim(),
-    domesticApiKey: config.domesticApiKey.trim(),
-    overseasBaseUrl: config.overseasBaseUrl.trim().replace(/\/+$/, ""),
-    overseasModel: config.overseasModel.trim(),
-    overseasApiKey: config.overseasApiKey.trim(),
+    apiBaseUrl: sanitizeBaseUrlInput(config.apiBaseUrl).replace(/\/api$/i, ""),
+    geminiApiKey: stripInvisibleChars(config.geminiApiKey),
+    domesticBaseUrl: sanitizeBaseUrlInput(config.domesticBaseUrl),
+    domesticModel: stripInvisibleChars(config.domesticModel),
+    domesticApiKey: stripInvisibleChars(config.domesticApiKey),
+    overseasBaseUrl: sanitizeBaseUrlInput(config.overseasBaseUrl),
+    overseasModel: stripInvisibleChars(config.overseasModel),
+    overseasApiKey: stripInvisibleChars(config.overseasApiKey),
   };
   try {
     localStorage.setItem(API_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
@@ -249,11 +271,62 @@ export function buildApiUrl(path: string, overrideBaseUrl?: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const rawBase =
     typeof overrideBaseUrl === "string" ? overrideBaseUrl : getCustomApiConfig().apiBaseUrl;
-  const cleanBase = rawBase.trim().replace(/\/+$/, "").replace(/\/api$/i, "");
+  const cleanBase = sanitizeBaseUrlInput(rawBase).replace(/\/api$/i, "");
   return cleanBase ? `${cleanBase}${normalizedPath}` : normalizedPath;
 }
 
-export function apiFetch(
+export async function safeReadJsonResponse<T = Record<string, unknown>>(
+  res: Response,
+  fallbackError = "服务请求失败，请稍后重试。"
+): Promise<T> {
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+
+  if (!trimmed) {
+    if (!res.ok) {
+      if (res.status === 502 || res.status === 504 || res.status === 524) {
+        throw new Error(`服务响应超时（HTTP ${res.status}），请稍后重试。`);
+      }
+      throw new Error(`${fallbackError}（HTTP ${res.status}）`);
+    }
+    return {} as T;
+  }
+
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1)) as T;
+      } catch {
+        // Fall through to HTML/status error diagnosis
+      }
+    }
+
+    const looksLikeHtml =
+      /^<(?:!doctype|html|head|body)/i.test(trimmed) || /<title>[\s\S]*<\/title>/i.test(trimmed);
+    if (looksLikeHtml) {
+      if (
+        res.status === 502 ||
+        res.status === 504 ||
+        res.status === 524 ||
+        /timeout|timed out|gateway/i.test(trimmed)
+      ) {
+        throw new Error(`服务器响应超时（HTTP ${res.status}），请稍后再试。`);
+      }
+      throw new Error(`服务端返回了异常页面（HTTP ${res.status}），请检查后端接口或稍后重试。`);
+    }
+
+    if (!res.ok) {
+      throw new Error(`${fallbackError}（HTTP ${res.status}）`);
+    }
+    throw new Error("服务器返回数据格式异常，请点击重试。");
+  }
+}
+
+export async function apiFetch(
   path: string,
   init: RequestInit = {},
   overrideConfig?: Partial<CustomApiConfig>
@@ -264,23 +337,62 @@ export function apiFetch(
     ...overrideConfig,
   };
 
+  const setSafeHeader = (headers: Headers, name: string, rawValue: string, fieldLabel: string) => {
+    const cleaned = stripInvisibleChars(rawValue);
+    if (!cleaned) return;
+    if (!isAsciiHeaderSafe(cleaned)) {
+      throw new Error(`${fieldLabel}包含不支持的中文或特殊字符，请在设置「API 接口」中重新检查。`);
+    }
+    headers.set(name, cleaned);
+  };
+
   const headers = new Headers(init.headers);
-  if (effective.activeCategory === "domestic" && effective.domesticApiKey.trim()) {
+  if (effective.activeCategory === "domestic" && stripInvisibleChars(effective.domesticApiKey)) {
     headers.set("X-AI-Provider", "openai_compatible");
-    headers.set("X-AI-Base-Url", effective.domesticBaseUrl.trim().replace(/\/+$/, ""));
-    headers.set("X-AI-Model", effective.domesticModel.trim());
-    headers.set("X-AI-Api-Key", effective.domesticApiKey.trim());
-  } else if (effective.activeCategory === "overseas" && effective.overseasApiKey.trim()) {
+    setSafeHeader(
+      headers,
+      "X-AI-Base-Url",
+      sanitizeBaseUrlInput(effective.domesticBaseUrl),
+      "国内接口地址"
+    );
+    setSafeHeader(headers, "X-AI-Model", effective.domesticModel, "模型名称");
+    setSafeHeader(headers, "X-AI-Api-Key", effective.domesticApiKey, "API Key");
+  } else if (
+    effective.activeCategory === "overseas" &&
+    stripInvisibleChars(effective.overseasApiKey)
+  ) {
     headers.set("X-AI-Provider", effective.overseasProtocol);
-    headers.set("X-AI-Base-Url", effective.overseasBaseUrl.trim().replace(/\/+$/, ""));
-    headers.set("X-AI-Model", effective.overseasModel.trim());
-    headers.set("X-AI-Api-Key", effective.overseasApiKey.trim());
-  } else if (effective.geminiApiKey.trim()) {
-    headers.set("X-Gemini-Api-Key", effective.geminiApiKey.trim());
+    setSafeHeader(
+      headers,
+      "X-AI-Base-Url",
+      sanitizeBaseUrlInput(effective.overseasBaseUrl),
+      "国外接口地址"
+    );
+    setSafeHeader(headers, "X-AI-Model", effective.overseasModel, "模型名称");
+    setSafeHeader(headers, "X-AI-Api-Key", effective.overseasApiKey, "API Key");
+  } else if (stripInvisibleChars(effective.geminiApiKey)) {
+    setSafeHeader(headers, "X-Gemini-Api-Key", effective.geminiApiKey, "Gemini API Key");
   }
 
-  return fetch(buildApiUrl(path, effective.apiBaseUrl), {
-    ...init,
-    headers,
-  });
+  const targetUrl = buildApiUrl(path, effective.apiBaseUrl);
+  if (targetUrl.startsWith("http")) {
+    try {
+      new URL(targetUrl);
+    } catch {
+      throw new Error("自定义接口地址格式不正确，请在设置「API 接口」中检查 URL。");
+    }
+  }
+
+  try {
+    return await fetch(targetUrl, {
+      ...init,
+      headers,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/did not match the expected pattern/i.test(msg)) {
+      throw new Error("请求参数或接口地址格式异常，请在设置「API 接口」检查后重试。");
+    }
+    throw err;
+  }
 }

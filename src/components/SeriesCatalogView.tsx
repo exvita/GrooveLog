@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import {
   createId,
   extractVolumeOrPartToken,
@@ -555,7 +555,10 @@ export function SeriesCatalogView({
         }),
       });
 
-      const payload = await res.json();
+      const payload = await safeReadJsonResponse<any>(
+        res,
+        "识别系列封面与生成收录表失败，请重试。"
+      );
       if (!res.ok) {
         throw new Error(payload?.error || "识别系列封面与生成收录表失败，请重试。");
       }
@@ -661,7 +664,7 @@ export function SeriesCatalogView({
           }),
         });
         if (res.ok) {
-          const payload = await res.json();
+          const payload = await safeReadJsonResponse<any>(res);
           const resolvedName = String(
             payload.seriesName || entry.seriesName
           ).trim();

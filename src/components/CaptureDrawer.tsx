@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import { isVariousArtists } from "../lib/db";
 import {
   compressImageFile,
@@ -287,7 +287,7 @@ export function CaptureDrawer({
         }),
       });
 
-      const payload = await res.json();
+      const payload = await safeReadJsonResponse<any>(res, "封面识别失败，请手动补充信息。");
       if (!res.ok) {
         throw new Error(payload?.error || "封面识别失败，请手动补充信息。");
       }
@@ -401,12 +401,12 @@ export function CaptureDrawer({
 
       let gotNewTracks = false;
       if (enrichRes && enrichRes.ok) {
-        const enrichPayload = (await enrichRes.json()) as {
+        const enrichPayload = await safeReadJsonResponse<{
           musicLinks?: MusicPlatformLinks;
           tracklist?: TrackItem[];
           resolvedYear?: string;
           resolvedLabel?: string;
-        };
+        }>(enrichRes);
         if (enrichPayload.musicLinks) {
           setMusicLinks((prev) => {
             const pick = (incoming?: string, existing?: string) => {
@@ -439,14 +439,14 @@ export function CaptureDrawer({
         }
       }
 
-      const payload = (await res.json()) as {
+      const payload = await safeReadJsonResponse<{
         coverImage?: string;
         source?: string;
         visualVerified?: boolean;
         rejectedReason?: string;
         matchedDatabaseLabel?: string;
         error?: string;
-      };
+      }>(res, "官方封面匹配失败，请稍后再试。");
       if (!res.ok) {
         throw new Error(payload.error || "官方封面匹配失败，请稍后再试。");
       }

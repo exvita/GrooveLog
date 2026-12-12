@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   apiFetch,
+  safeReadJsonResponse,
   clearCustomApiConfig,
   DOMESTIC_API_PRESETS,
   getCustomApiConfig,
@@ -168,12 +169,12 @@ export function ApiSettingsModal({
         },
         config
       );
-      const payload = (await res.json()) as {
+      const payload = await safeReadJsonResponse<{
         ok?: boolean;
         source?: string;
         message?: string;
         error?: string;
-      };
+      }>(res, "接口连通性检查未通过，请确认地址或 API Key。");
       if (!res.ok || !payload.ok) {
         throw new Error(payload.error || "接口连通性检查未通过，请确认地址或 API Key。");
       }

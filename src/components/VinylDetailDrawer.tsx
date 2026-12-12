@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import { isVariousArtists } from "../lib/db";
 import { compressImageFile, convertDataUrlToSquareWebp } from "../lib/imageUtils";
 import { DEFAULT_DISC_COLOR_ID, getDiscColorPreset } from "../lib/discColors";
@@ -186,13 +186,13 @@ export function VinylDetailDrawer({
           databaseTier,
         }),
       });
-      const payload = (await res.json()) as {
+      const payload = await safeReadJsonResponse<{
         musicLinks?: MusicPlatformLinks;
         tracklist?: TrackItem[];
         matchedDatabaseLabel?: string;
         trackSource?: string;
         error?: string;
-      };
+      }>(res, "匹配平台链接与歌单失败。");
       if (!res.ok) {
         if (!silent) throw new Error(payload.error || "匹配平台链接与歌单失败。");
         return;
@@ -309,7 +309,10 @@ export function VinylDetailDrawer({
           genre: target.genre,
         }),
       });
-      const payload = (await res.json()) as AlbumSearchSummary & { error?: string };
+      const payload = await safeReadJsonResponse<AlbumSearchSummary & { error?: string }>(
+        res,
+        "生成站内检索摘要失败，请稍后重试。"
+      );
       if (!res.ok) {
         throw new Error(payload.error || "生成站内检索摘要失败，请稍后重试。");
       }
@@ -373,13 +376,13 @@ export function VinylDetailDrawer({
           referenceImageBase64: refDataUrl,
         }),
       });
-      const payload = (await res.json()) as {
+      const payload = await safeReadJsonResponse<{
         coverImage?: string;
         source?: string;
         matchedDatabaseLabel?: string;
         rejectedReason?: string;
         error?: string;
-      };
+      }>(res, "官方封面匹配失败。");
       if (!res.ok) {
         throw new Error(payload.error || "官方封面匹配失败。");
       }

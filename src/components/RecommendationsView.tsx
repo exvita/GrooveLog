@@ -9,7 +9,7 @@ import {
   User,
 } from "lucide-react";
 import { useState } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import { isAlbumTitleMatch, normalizeArtistKey } from "../lib/db";
 import type { CachedRecommendationBundle } from "../lib/db";
 import type {
@@ -68,11 +68,20 @@ export function RecommendationsView({
           wishlistTitles: wishlist.map((w) => `${w.title} - ${w.artist}`),
         }),
       });
-      const payload = await res.json();
+      const payload = await safeReadJsonResponse<RecommendationBundle & { error?: string }>(
+        res,
+        "生成推荐专辑失败，请稍后重试。"
+      );
       if (!res.ok) {
         throw new Error(payload?.error || "生成推荐专辑失败，请稍后重试。");
       }
-      onUpdateRecommendations(payload as RecommendationBundle);
+      if (!Array.isArray(payload.recommendations) || payload.recommendations.length === 0) {
+        throw new Error("本次未获取到有效的推荐专辑列表，请点击重试。");
+      }
+      onUpdateRecommendations({
+        tasteInsight: typeof payload.tasteInsight === "string" ? payload.tasteInsight : "",
+        recommendations: payload.recommendations,
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "请求失败，请检查网络或重试。");
     } finally {
@@ -175,7 +184,7 @@ export function RecommendationsView({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {recommendationBundle.recommendations.map((rec, idx) => {
+            {(recommendationBundle.recommendations || []).map((rec, idx) => {
               const inWishlist = wishlist.some(
                 (w) =>
                   normalizeArtistKey(w.artist) === normalizeArtistKey(rec.artist) &&

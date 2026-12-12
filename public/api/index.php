@@ -112,15 +112,24 @@ function parseModelJson(?string $rawText): array {
     $cleaned = trim((string) $rawText);
     $cleaned = preg_replace('/^```(?:json)?\s*/i', '', $cleaned);
     $cleaned = preg_replace('/\s*```$/i', '', $cleaned);
-    $cleaned = trim($cleaned);
+    $cleaned = trim((string) $cleaned);
     if ($cleaned === '') {
         return [];
     }
     $decoded = json_decode($cleaned, true);
-    if (!is_array($decoded)) {
-        throw new Exception('AI 返回格式解析失败，请点击重试。', 502);
+    if (is_array($decoded)) {
+        return $decoded;
     }
-    return $decoded;
+    $start = strpos($cleaned, '{');
+    $end = strrpos($cleaned, '}');
+    if ($start !== false && $end !== false && $end > $start) {
+        $slice = substr($cleaned, $start, $end - $start + 1);
+        $decoded2 = json_decode($slice, true);
+        if (is_array($decoded2)) {
+            return $decoded2;
+        }
+    }
+    throw new Exception('AI 返回格式解析失败，请点击重试。', 502);
 }
 
 function extractApiError(string $rawMsg, int $httpCode = 500): array {
@@ -219,15 +228,22 @@ function httpMultiGet(array $requests, int $timeoutSec = 5): array {
     return $results;
 }
 
-function callGeminiWithRetry(string $apiKey, string $model, array $payload, int $maxAttempts = 3): array {
-    $usingFallback = false;
+function callGeminiWithRetry(string $apiKey, string $model, array $payload, int $maxAttempts = 3, int $timeoutSec = 26): array {
+    $candidates = [$model];
+    if ($model === RECOMMEND_MODEL_ID && !in_array(PRIMARY_MODEL_ID, $candidates, true)) {
+        $candidates[] = PRIMARY_MODEL_ID;
+    }
+    if (!in_array(FALLBACK_MODEL_ID, $candidates, true)) {
+        $candidates[] = FALLBACK_MODEL_ID;
+    }
+    $modelIdx = 0;
     $lastMessage = 'AI 服务暂时不可用，请稍后重试。';
     $lastStatus = 500;
 
     for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-        $activeModel = $usingFallback ? FALLBACK_MODEL_ID : $model;
+        $activeModel = $candidates[min($modelIdx, count($candidates) - 1)];
         $activePayload = $payload;
-        if ($usingFallback && isset($activePayload['generationConfig']['thinkingConfig'])) {
+        if ($activeModel === FALLBACK_MODEL_ID && isset($activePayload['generationConfig']['thinkingConfig'])) {
             unset($activePayload['generationConfig']['thinkingConfig']);
         }
 
@@ -236,7 +252,7 @@ function callGeminiWithRetry(string $apiKey, string $model, array $payload, int 
             'Content-Type: application/json',
             'x-goog-api-key: ' . $apiKey,
             'User-Agent: aistudio-build',
-        ], $activePayload, 45);
+        ], $activePayload, $timeoutSec);
 
         if ($res['errno'] === 0 && $res['status'] >= 200 && $res['status'] < 300) {
             $json = json_decode($res['body'], true);
@@ -254,15 +270,28 @@ function callGeminiWithRetry(string $apiKey, string $model, array $payload, int 
 
         $errBody = json_decode($res['body'], true);
         $rawErrMsg = $errBody['error']['message'] ?? ($res['error'] ?: $res['body']);
-        $lastStatus = $res['status'] > 0 ? $res['status'] : 500;
+        $lastStatus = $res['status'] > 0 ? $res['status'] : ($res['errno'] === 28 ? 504 : 500);
         $lastMessage = is_string($rawErrMsg) ? $rawErrMsg : 'AI 请求失败';
 
         $isQuota = ($lastStatus === 429 || strpos($lastMessage, 'RESOURCE_EXHAUSTED') !== false || strpos($lastMessage, '429') !== false);
-        $isTransient = ($res['errno'] !== 0 || $lastStatus === 503 || strpos($lastMessage, 'UNAVAILABLE') !== false || strpos($lastMessage, 'high demand') !== false);
+        $isUnavailable = (
+            $lastStatus === 404 ||
+            strpos($lastMessage, 'NOT_FOUND') !== false ||
+            strpos($lastMessage, 'is not found') !== false ||
+            strpos($lastMessage, 'not supported') !== false ||
+            strpos($lastMessage, 'INVALID_ARGUMENT') !== false
+        );
+        $isTransient = (
+            $res['errno'] !== 0 ||
+            $lastStatus === 503 ||
+            $lastStatus === 504 ||
+            strpos($lastMessage, 'UNAVAILABLE') !== false ||
+            strpos($lastMessage, 'high demand') !== false
+        );
 
-        if ($isQuota && !$usingFallback && $model !== FALLBACK_MODEL_ID) {
-            $usingFallback = true;
-            usleep(1200000);
+        if (($isQuota || $isUnavailable || $isTransient) && $modelIdx < count($candidates) - 1) {
+            $modelIdx++;
+            usleep($isUnavailable ? 200000 : 700000);
             continue;
         }
 
@@ -271,7 +300,7 @@ function callGeminiWithRetry(string $apiKey, string $model, array $payload, int 
             throw new Exception($friendly, $status);
         }
 
-        $delayUs = $isQuota ? (2200000 * $attempt) : (900000 * $attempt);
+        $delayUs = $isQuota ? (1200000 * $attempt) : (700000 * $attempt);
         usleep($delayUs);
     }
 
@@ -330,7 +359,7 @@ function callExternalAiForJson(array $ext, string $systemInstruction, array $par
             'max_tokens' => 4096,
             'system' => $fullSystem,
             'messages' => [['role' => 'user', 'content' => $contentBlocks]],
-        ], 45);
+        ], 26);
         if ($res['errno'] !== 0 || $res['status'] < 200 || $res['status'] >= 300) {
             $errJson = json_decode($res['body'], true);
             $msg = $errJson['error']['message'] ?? ($res['error'] ?: ('Anthropic 接口请求失败 HTTP ' . $res['status']));
@@ -372,14 +401,14 @@ function callExternalAiForJson(array $ext, string $systemInstruction, array $par
     $res = httpPostJson($endpoint, [
         'Content-Type: application/json',
         'Authorization: Bearer ' . $ext['apiKey'],
-    ], $body, 45);
+    ], $body, 26);
 
     if ($res['errno'] === 0 && $res['status'] === 400 && strpos($res['body'], 'response_format') !== false) {
         unset($body['response_format']);
         $res = httpPostJson($endpoint, [
             'Content-Type: application/json',
             'Authorization: Bearer ' . $ext['apiKey'],
-        ], $body, 45);
+        ], $body, 26);
     }
 
     if ($res['errno'] !== 0 || $res['status'] < 200 || $res['status'] >= 300) {
@@ -1768,19 +1797,26 @@ try {
 
         $excludeItems = [];
         foreach ($collection as $c) {
-            $excludeItems[] = ($c['title'] ?? '') . ' - ' . ($c['artist'] ?? '');
+            $itemStr = trim((string) ($c['title'] ?? '')) . ' - ' . trim((string) ($c['artist'] ?? ''));
+            if ($itemStr !== '-') {
+                $excludeItems[$itemStr] = true;
+            }
         }
         if (is_array($wishlistTitles)) {
             foreach ($wishlistTitles as $w) {
-                $excludeItems[] = (string) $w;
+                $wStr = trim((string) $w);
+                if ($wStr !== '') {
+                    $excludeItems[$wStr] = true;
+                }
             }
         }
+        $excludeSlice = array_slice(array_keys($excludeItems), 0, 120);
 
         $promptText = implode("\n", [
             '你是一位懂品味的独立唱片店选碟顾问。请根据以下用户的黑胶藏品及聆听次数权重，为他推荐 5 张风格相近或精神共鸣、且具有黑胶收藏价值的真实专辑。',
             '优先参考「聆听次数较高」的唱片来把握用户当前最喜欢的听觉气质。',
             '绝对不要推荐以下已经拥有或已在想收清单中的专辑：',
-            implode('；', $excludeItems),
+            implode('；', $excludeSlice),
             '',
             '用户当前藏品与聆听记录：',
             implode("\n", $summaryLines),
@@ -1793,6 +1829,9 @@ try {
                 [['text' => $promptText]],
                 '{"tasteInsight":"2句品味总结","recommendations":[{"title":"专辑名","artist":"艺人","year":"1978","genre":"Jazz","label":"厂牌","inspiredBy":"与《...》相似","reason":"推荐理由","keyTracks":["曲目1","曲目2"]}]}'
             );
+            if (!is_array($parsedRec['recommendations'] ?? null) || empty($parsedRec['recommendations'])) {
+                sendJson(['error' => 'AI 未返回有效的推荐专辑列表，请点击重试。'], 502);
+            }
             sendJson($parsedRec);
         }
 
@@ -1829,9 +1868,13 @@ try {
                     'required' => ['tasteInsight', 'recommendations'],
                 ],
             ],
-        ]);
+        ], 3, 22);
 
-        sendJson(parseModelJson($aiRes['text']));
+        $parsedRec = parseModelJson($aiRes['text']);
+        if (!is_array($parsedRec['recommendations'] ?? null) || empty($parsedRec['recommendations'])) {
+            sendJson(['error' => 'AI 未返回有效的推荐专辑列表，请点击重试。'], 502);
+        }
+        sendJson($parsedRec);
     }
 
     // 4. Album Search Summary
@@ -1921,7 +1964,7 @@ try {
     }
 
     sendJson(['error' => 'Not found'], 404);
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $code = (int) $e->getCode();
     sendJson(['error' => $e->getMessage()], ($code >= 400 && $code < 600) ? $code : 500);
 }

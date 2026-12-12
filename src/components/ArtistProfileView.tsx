@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { apiFetch } from "../lib/apiClient";
+import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import {
   createId,
   extractVolumeOrPartToken,
@@ -391,7 +391,10 @@ export function ArtistProfileView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ artistName, ownedTitles }),
       });
-      const payload = await res.json();
+      const payload = await safeReadJsonResponse<any>(
+        res,
+        "获取艺术家生平与专辑清单失败，请稍后重试。"
+      );
       if (!res.ok) {
         throw new Error(payload?.error || "获取艺术家生平与专辑清单失败，请稍后重试。");
       }
@@ -476,7 +479,7 @@ export function ArtistProfileView({
           body: JSON.stringify({ artistName: target.name, ownedTitles }),
         });
         if (res.ok) {
-          const payload = await res.json();
+          const payload = await safeReadJsonResponse<any>(res);
           const baseProfile: ArtistProfile = {
             artistKey: key,
             name: payload.name || target.name,

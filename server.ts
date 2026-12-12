@@ -210,43 +210,67 @@ function isTransientNetworkOrLoadError(msg: string): boolean {
   );
 }
 
+function isModelUnavailableError(msg: string): boolean {
+  return (
+    msg.includes("404") ||
+    msg.includes("NOT_FOUND") ||
+    msg.includes("is not found") ||
+    msg.includes("not supported") ||
+    msg.includes("INVALID_ARGUMENT")
+  );
+}
+
 async function generateContentWithRetry(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI["models"]["generateContent"]>[0],
   maxAttempts = 3
 ) {
   let lastError: unknown;
-  let usingFallback = false;
+  const candidateModels = Array.from(
+    new Set(
+      params.model === RECOMMEND_MODEL_ID
+        ? [params.model, MODEL_ID, FALLBACK_MODEL_ID]
+        : [params.model, FALLBACK_MODEL_ID]
+    )
+  );
+  let modelIdx = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const activeParams = usingFallback
-      ? {
-          ...params,
-          model: FALLBACK_MODEL_ID,
-          config: params.config
-            ? (({ thinkingConfig: _tc, ...rest }) => rest)(params.config)
-            : undefined,
-        }
-      : params;
+    const activeModel = candidateModels[Math.min(modelIdx, candidateModels.length - 1)];
+    const isFallbackModel = activeModel === FALLBACK_MODEL_ID;
+    const activeParams =
+      activeModel !== params.model
+        ? {
+            ...params,
+            model: activeModel,
+            config:
+              isFallbackModel && params.config
+                ? (({ thinkingConfig: _tc, ...rest }) => rest)(params.config)
+                : params.config,
+          }
+        : params;
 
     try {
       return await ai.models.generateContent(activeParams);
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
+      const isQuota = isQuotaOrRateLimitError(msg);
+      const isTransient = isTransientNetworkOrLoadError(msg);
+      const isUnavailable = isModelUnavailableError(msg);
 
-      if (isQuotaOrRateLimitError(msg) && !usingFallback && params.model !== FALLBACK_MODEL_ID) {
-        usingFallback = true;
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+      if ((isQuota || isUnavailable || isTransient) && modelIdx < candidateModels.length - 1) {
+        modelIdx++;
+        await new Promise((resolve) => setTimeout(resolve, isUnavailable ? 200 : 900));
         continue;
       }
 
-      const retryable = isTransientNetworkOrLoadError(msg) || isQuotaOrRateLimitError(msg);
+      const retryable = isTransient || isQuota;
       if (!retryable || attempt === maxAttempts) {
         throw err;
       }
 
-      const delayMs = isQuotaOrRateLimitError(msg) ? 2200 * attempt : 900 * attempt;
+      const delayMs = isQuota ? 2000 * attempt : 900 * attempt;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -259,7 +283,16 @@ function parseModelJson<T>(rawText: string | undefined): T {
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
-  return JSON.parse(cleaned) as T;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    }
+    throw new Error("AI 返回格式解析失败，请点击重试。");
+  }
 }
 
 function hasCorruptedText(value: unknown): boolean {
@@ -2272,10 +2305,12 @@ async function startServer() {
         )
         .join("\n");
 
-      const excludeList = [
-        ...collection.map((c) => `${c.title} - ${c.artist}`),
-        ...(Array.isArray(wishlistTitles) ? wishlistTitles : []),
-      ];
+      const excludeList = Array.from(
+        new Set([
+          ...collection.map((c) => `${c.title} - ${c.artist}`),
+          ...(Array.isArray(wishlistTitles) ? wishlistTitles : []),
+        ])
+      ).slice(0, 120);
 
       const ext = getExternalAiConfig(req);
       const ai = ext ? null : getGeminiClient(req);
@@ -2358,6 +2393,10 @@ async function startServer() {
         });
 
         parsed = parseModelJson<Record<string, unknown>>(response.text);
+      }
+      if (!Array.isArray(parsed.recommendations) || parsed.recommendations.length === 0) {
+        res.status(502).json({ error: "AI 未返回有效的推荐专辑列表，请点击重试。" });
+        return;
       }
       res.json(parsed);
     } catch (err) {

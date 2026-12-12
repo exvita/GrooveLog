@@ -38,9 +38,9 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 ## 手机端截图
 <p>
-<img width="300" alt="IMG_6668" src="https://github.com/user-attachments/assets/42af4f70-aefb-4c2c-a1c6-78c13717c601" />
-<img width="300" alt="IMG_6669" src="https://github.com/user-attachments/assets/2af75667-66ec-4696-b3e5-e3e5b47001b1" />
-<img width="300" alt="IMG_6670" src="https://github.com/user-attachments/assets/d05d5c38-2069-4ddd-8d3a-38d0c4da1b2d" />
+<img width="270" alt="IMG_6668" src="https://github.com/user-attachments/assets/42af4f70-aefb-4c2c-a1c6-78c13717c601" />
+<img width="270" alt="IMG_6669" src="https://github.com/user-attachments/assets/2af75667-66ec-4696-b3e5-e3e5b47001b1" />
+<img width="270" alt="IMG_6670" src="https://github.com/user-attachments/assets/d05d5c38-2069-4ddd-8d3a-38d0c4da1b2d" />
 </p>
 
 ---

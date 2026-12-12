@@ -39,10 +39,39 @@ export function normalizeArtistKey(name: string): string {
 
 export function normalizeSeriesKey(name: string): string {
   return name
+    .normalize("NFKC")
     .trim()
     .toLowerCase()
     .replace(/^(the|a|an)\s+/i, "")
     .replace(/\s+/g, " ");
+}
+
+export function stripSeriesAlias(name: string): string {
+  return name
+    .normalize("NFKC")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/（[^）]*）/g, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/^(the|a|an)\s+/i, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isSeriesNameMatch(nameA: string, nameB: string): boolean {
+  const keyA = normalizeSeriesKey(nameA);
+  const keyB = normalizeSeriesKey(nameB);
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+  const baseA = stripSeriesAlias(nameA);
+  const baseB = stripSeriesAlias(nameB);
+  if (!baseA || !baseB) return false;
+  if (baseA === baseB) return true;
+  if (baseA.length >= 6 && baseB.length >= 6) {
+    return baseA.includes(baseB) || baseB.includes(baseA);
+  }
+  return false;
 }
 
 export function isVariousArtists(name: string): boolean {
@@ -65,6 +94,7 @@ export function isVariousArtists(name: string): boolean {
  */
 export function stripArtistAlias(name: string): string {
   return name
+    .normalize("NFKC")
     .replace(/\([^)]*\)/g, " ")
     .replace(/（[^）]*）/g, " ")
     .trim()
@@ -82,14 +112,73 @@ export function isArtistMatch(nameA: string, nameB: string): boolean {
   return Boolean(baseA && baseB && baseA === baseB);
 }
 
+const ROMAN_MAP: Record<string, string> = {
+  i: "1",
+  ii: "2",
+  iii: "3",
+  iv: "4",
+  v: "5",
+  vi: "6",
+  vii: "7",
+  viii: "8",
+  ix: "9",
+  x: "10",
+  xi: "11",
+  xii: "12",
+};
+
+function parseNumericOrRoman(token: string): string | null {
+  const lower = token.toLowerCase().trim();
+  if (/^\d+$/.test(lower)) return String(parseInt(lower, 10));
+  if (ROMAN_MAP[lower]) return ROMAN_MAP[lower];
+  return null;
+}
+
+/**
+ * Extracts a volume/part/edition index such as Vol. 2, Part II, III, No. 03, 上/下
+ * so distinct installments like "自由曲選 I" and "自由曲選 II" never collide.
+ */
+export function extractVolumeOrPartToken(text: string): string | null {
+  const norm = text.normalize("NFKC").trim();
+  if (!norm) return null;
+
+  const explicit = norm.match(
+    /(?:vol(?:ume)?\.?|part|pt\.?|no\.?|disc|disk|第)\s*0*(\d{1,3}|xii|xi|ix|x|viii|vii|vi|iv|v|iii|ii|i)\b/i
+  );
+  if (explicit?.[1]) {
+    return parseNumericOrRoman(explicit[1]);
+  }
+
+  const trailingRoman = norm.match(
+    /(?:^|[\s:：\-–—(（【[])(xii|xi|ix|x|viii|vii|vi|iv|v|iii|ii|i)(?:\s*[)）】\]:：\-–—]|$)/i
+  );
+  if (trailingRoman?.[1]) {
+    return parseNumericOrRoman(trailingRoman[1]);
+  }
+
+  const trailingNum = norm.match(/(?:^|[\s:：\-–—#])(\d{1,2})(?:\s*[:：\-–—]|$)/);
+  if (trailingNum?.[1]) {
+    const num = parseInt(trailingNum[1], 10);
+    if (num >= 1 && num <= 50) return String(num);
+  }
+
+  if (/前編|上巻|\b上\b/.test(norm)) return "part_1";
+  if (/後編|下巻|\b下\b/.test(norm)) return "part_2";
+  if (/中巻|\b中\b/.test(norm)) return "part_mid";
+
+  return null;
+}
+
 /**
  * Normalizes album titles so editions like "Kind of Blue (2015 Remaster)"
  * reliably match "Kind of Blue" in an artist's discography or series checklist.
  */
 export function normalizeAlbumTitle(title: string): string {
   return title
+    .normalize("NFKC")
     .toLowerCase()
     .replace(/\([^)]*\)/g, " ")
+    .replace(/（[^）]*）/g, " ")
     .replace(/\[[^\]]*\]/g, " ")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
@@ -97,6 +186,12 @@ export function normalizeAlbumTitle(title: string): string {
 }
 
 export function isAlbumTitleMatch(titleA: string, titleB: string): boolean {
+  const tokenA = extractVolumeOrPartToken(titleA);
+  const tokenB = extractVolumeOrPartToken(titleB);
+  if (tokenA && tokenB && tokenA !== tokenB) {
+    return false;
+  }
+
   const a = normalizeAlbumTitle(titleA);
   const b = normalizeAlbumTitle(titleB);
   if (!a || !b) return false;

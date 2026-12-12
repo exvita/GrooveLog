@@ -1,14 +1,8 @@
-export type ThemePresetId = "minimal" | "christmas" | "cny" | "solar" | "custom";
+export type ThemePresetId = "minimal" | "christmas" | "cny" | "custom";
 export type ColorModeSetting = "light" | "dark" | "system";
 export type ThemeFontFamily = "sans" | "serif" | "mono";
 export type ThemeFontSize = "sm" | "md" | "lg" | "xl";
-export type AmbientEffectType =
-  | "none"
-  | "snow"
-  | "embers"
-  | "petals"
-  | "fireflies"
-  | "leaves";
+export type AmbientEffectType = "none" | "snow" | "pegasus";
 
 export interface CustomThemeTokens {
   name?: string;
@@ -27,97 +21,11 @@ export interface ThemeSettings {
   colorMode: ColorModeSetting;
   fontFamily: ThemeFontFamily;
   fontSize: ThemeFontSize;
-  solarTermOverride: string; // "" = auto-detect current 24 solar term
   effectsEnabled: boolean;
-  musicEnabled: boolean;
-  musicVolume: number; // 0..1
   overlayOpacity: number; // 0.15..0.85 when custom bg image exists
   customTokens: CustomThemeTokens;
   hasCustomBgImage: boolean;
-  hasCustomAudio: boolean;
-  customAudioName: string;
   customBgName: string;
-}
-
-export interface SolarTermInfo {
-  id: string;
-  name: string;
-  season: "spring" | "summer" | "autumn" | "winter";
-  effect: AmbientEffectType;
-  accentLight: string;
-  accentDark: string;
-  canvasLight: string;
-  canvasDark: string;
-  tagline: string;
-}
-
-export const SOLAR_TERMS: SolarTermInfo[] = [
-  { id: "lichun", name: "立春", season: "spring", effect: "petals", accentLight: "#15803D", accentDark: "#4ADE80", canvasLight: "#F4F9F4", canvasDark: "#0E1612", tagline: "东风解冻，新芽初醒" },
-  { id: "yushui", name: "雨水", season: "spring", effect: "petals", accentLight: "#0F766E", accentDark: "#2DD4BF", canvasLight: "#F2F8F7", canvasDark: "#0D1516", tagline: "微雨润声，黑胶暖转" },
-  { id: "jingzhe", name: "惊蛰", season: "spring", effect: "petals", accentLight: "#166534", accentDark: "#4ADE80", canvasLight: "#F3F8F2", canvasDark: "#0F1711", tagline: "春雷初响，万物生律" },
-  { id: "chunfen", name: "春分", season: "spring", effect: "petals", accentLight: "#BE185D", accentDark: "#F472B6", canvasLight: "#FDF5F8", canvasDark: "#191015", tagline: "昼夜均分，花影落盘" },
-  { id: "qingming", name: "清明", season: "spring", effect: "petals", accentLight: "#047857", accentDark: "#34D399", canvasLight: "#F2F8F5", canvasDark: "#0D1613", tagline: "天清地明，细听风声" },
-  { id: "guyu", name: "谷雨", season: "spring", effect: "petals", accentLight: "#0D9488", accentDark: "#5EEAD4", canvasLight: "#F1F8F7", canvasDark: "#0E1616", tagline: "春暮茶香，温润唱片" },
-  { id: "lixia", name: "立夏", season: "summer", effect: "fireflies", accentLight: "#0369A1", accentDark: "#38BDF8", canvasLight: "#F2F7FB", canvasDark: "#0D141C", tagline: "薰风渐暖，晴海初夏" },
-  { id: "xiaoman", name: "小满", season: "summer", effect: "fireflies", accentLight: "#1D4ED8", accentDark: "#60A5FA", canvasLight: "#F2F6FC", canvasDark: "#0E131D", tagline: "麦穗初齐，清亮律动" },
-  { id: "mangzhong", name: "芒种", season: "summer", effect: "fireflies", accentLight: "#0E7490", accentDark: "#22D3EE", canvasLight: "#F1F8FA", canvasDark: "#0D1619", tagline: "仲夏夜风，微光轻曳" },
-  { id: "xiazhi", name: "夏至", season: "summer", effect: "fireflies", accentLight: "#1E40AF", accentDark: "#60A5FA", canvasLight: "#F2F5FB", canvasDark: "#0C121D", tagline: "日长夜短，流光漫步" },
-  { id: "xiaoshu", name: "小暑", season: "summer", effect: "fireflies", accentLight: "#0284C7", accentDark: "#38BDF8", canvasLight: "#F2F8FC", canvasDark: "#0D151B", tagline: "蝉鸣暑气，冰饮配碟" },
-  { id: "dashu", name: "大暑", season: "summer", effect: "fireflies", accentLight: "#0369A1", accentDark: "#38BDF8", canvasLight: "#F0F7FB", canvasDark: "#0C141A", tagline: "盛夏夜听，星萤微闪" },
-  { id: "liqiu", name: "立秋", season: "autumn", effect: "leaves", accentLight: "#B45309", accentDark: "#FBBF24", canvasLight: "#FAF6F0", canvasDark: "#18130D", tagline: "暑去凉来，落叶试音" },
-  { id: "chushu", name: "处暑", season: "autumn", effect: "leaves", accentLight: "#C2410C", accentDark: "#FB923C", canvasLight: "#FBF5F0", canvasDark: "#19120D", tagline: "秋云渐高，暖色模拟" },
-  { id: "bailu", name: "白露", season: "autumn", effect: "leaves", accentLight: "#92400E", accentDark: "#F59E0B", canvasLight: "#F9F6F1", canvasDark: "#17130E", tagline: "夜露生凉，醇厚人声" },
-  { id: "qiufen", name: "秋分", season: "autumn", effect: "leaves", accentLight: "#B45309", accentDark: "#FBBF24", canvasLight: "#FAF5EE", canvasDark: "#18120C", tagline: "金秋半壁，琥珀余韵" },
-  { id: "hanlu", name: "寒露", season: "autumn", effect: "leaves", accentLight: "#9A3412", accentDark: "#F97316", canvasLight: "#FAF4EF", canvasDark: "#19110D", tagline: "深秋夜静，爵士留声" },
-  { id: "shuangjiang", name: "霜降", season: "autumn", effect: "leaves", accentLight: "#7C2D12", accentDark: "#FB923C", canvasLight: "#F9F3EE", canvasDark: "#18110D", tagline: "初霜微寒，暖灯听碟" },
-  { id: "lidong", name: "立冬", season: "winter", effect: "snow", accentLight: "#334155", accentDark: "#94A3B8", canvasLight: "#F3F5F8", canvasDark: "#0F1218", tagline: "朔风初起，围炉放碟" },
-  { id: "xiaoxue", name: "小雪", season: "winter", effect: "snow", accentLight: "#475569", accentDark: "#CBD5E1", canvasLight: "#F3F6FA", canvasDark: "#0F1319", tagline: "轻雪落窗，安静独听" },
-  { id: "daxue", name: "大雪", season: "winter", effect: "snow", accentLight: "#1E3A8A", accentDark: "#93C5FD", canvasLight: "#F1F5FA", canvasDark: "#0D121B", tagline: "银装静夜，黑胶慢转" },
-  { id: "dongzhi", name: "冬至", season: "winter", effect: "snow", accentLight: "#3730A3", accentDark: "#A5B4FC", canvasLight: "#F3F4FA", canvasDark: "#0E101B", tagline: "长夜将尽，暖音相伴" },
-  { id: "xiaohan", name: "小寒", season: "winter", effect: "snow", accentLight: "#1D4ED8", accentDark: "#60A5FA", canvasLight: "#F2F6FA", canvasDark: "#0D131A", tagline: "岁末微寒，深沉音场" },
-  { id: "dahan", name: "大寒", season: "winter", effect: "snow", accentLight: "#1E40AF", accentDark: "#93C5FD", canvasLight: "#F1F5FA", canvasDark: "#0C1219", tagline: "岁终候春，静候新声" },
-];
-
-// Approximate Gregorian month/day start anchors for the 24 solar terms
-const SOLAR_ANCHORS: Array<{ id: string; month: number; day: number }> = [
-  { id: "xiaohan", month: 1, day: 5 },
-  { id: "dahan", month: 1, day: 20 },
-  { id: "lichun", month: 2, day: 4 },
-  { id: "yushui", month: 2, day: 19 },
-  { id: "jingzhe", month: 3, day: 5 },
-  { id: "chunfen", month: 3, day: 20 },
-  { id: "qingming", month: 4, day: 4 },
-  { id: "guyu", month: 4, day: 20 },
-  { id: "lixia", month: 5, day: 5 },
-  { id: "xiaoman", month: 5, day: 21 },
-  { id: "mangzhong", month: 6, day: 5 },
-  { id: "xiazhi", month: 6, day: 21 },
-  { id: "xiaoshu", month: 7, day: 7 },
-  { id: "dashu", month: 7, day: 22 },
-  { id: "liqiu", month: 8, day: 7 },
-  { id: "chushu", month: 8, day: 23 },
-  { id: "bailu", month: 9, day: 7 },
-  { id: "qiufen", month: 9, day: 23 },
-  { id: "hanlu", month: 10, day: 8 },
-  { id: "shuangjiang", month: 10, day: 23 },
-  { id: "lidong", month: 11, day: 7 },
-  { id: "xiaoxue", month: 11, day: 22 },
-  { id: "daxue", month: 12, day: 7 },
-  { id: "dongzhi", month: 12, day: 21 },
-];
-
-export function detectCurrentSolarTerm(date = new Date()): SolarTermInfo {
-  const m = date.getMonth() + 1;
-  const d = date.getDate();
-  const code = m * 100 + d;
-
-  let chosenId = "dongzhi";
-  for (const anchor of SOLAR_ANCHORS) {
-    if (code >= anchor.month * 100 + anchor.day) {
-      chosenId = anchor.id;
-    }
-  }
-  return SOLAR_TERMS.find((t) => t.id === chosenId) || SOLAR_TERMS[0];
 }
 
 const EARTHLY_BRANCHES_ZODIAC: Record<string, string> = {
@@ -150,7 +58,8 @@ export function getCurrentChineseZodiacInfo(date = new Date()): {
     if (match) {
       const gz = match[1];
       const branch = gz[1];
-      const zodiac = EARTHLY_BRANCHES_ZODIAC[branch] || ZODIAC_CYCLE[date.getFullYear() % 12];
+      const zodiac =
+        EARTHLY_BRANCHES_ZODIAC[branch] || ZODIAC_CYCLE[date.getFullYear() % 12];
       return {
         ganZhi: gz,
         zodiac,
@@ -174,15 +83,10 @@ export function getDefaultThemeSettings(): ThemeSettings {
     colorMode: "system",
     fontFamily: "sans",
     fontSize: "md",
-    solarTermOverride: "",
     effectsEnabled: true,
-    musicEnabled: false,
-    musicVolume: 0.35,
     overlayOpacity: 0.55,
     customTokens: {},
     hasCustomBgImage: false,
-    hasCustomAudio: false,
-    customAudioName: "",
     customBgName: "",
   };
 }
@@ -192,12 +96,17 @@ export function loadThemeSettings(): ThemeSettings {
   try {
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
     if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<ThemeSettings>;
+    const parsed = JSON.parse(raw) as Partial<ThemeSettings> & { preset?: string };
+    const rawEffect = parsed.customTokens?.effectType as string | undefined;
+    const sanitizedEffect: AmbientEffectType | undefined =
+      rawEffect === "snow" || rawEffect === "pegasus" || rawEffect === "none"
+        ? rawEffect
+        : undefined;
+
     return {
       preset:
         parsed.preset === "christmas" ||
         parsed.preset === "cny" ||
-        parsed.preset === "solar" ||
         parsed.preset === "custom"
           ? parsed.preset
           : "minimal",
@@ -215,28 +124,17 @@ export function loadThemeSettings(): ThemeSettings {
         parsed.fontSize === "xl"
           ? parsed.fontSize
           : "md",
-      solarTermOverride:
-        typeof parsed.solarTermOverride === "string" ? parsed.solarTermOverride : "",
       effectsEnabled:
         typeof parsed.effectsEnabled === "boolean" ? parsed.effectsEnabled : true,
-      musicEnabled:
-        typeof parsed.musicEnabled === "boolean" ? parsed.musicEnabled : false,
-      musicVolume:
-        typeof parsed.musicVolume === "number"
-          ? Math.max(0, Math.min(1, parsed.musicVolume))
-          : 0.35,
       overlayOpacity:
         typeof parsed.overlayOpacity === "number"
           ? Math.max(0.15, Math.min(0.85, parsed.overlayOpacity))
           : 0.55,
       customTokens:
         parsed.customTokens && typeof parsed.customTokens === "object"
-          ? parsed.customTokens
+          ? { ...parsed.customTokens, effectType: sanitizedEffect }
           : {},
       hasCustomBgImage: Boolean(parsed.hasCustomBgImage),
-      hasCustomAudio: Boolean(parsed.hasCustomAudio),
-      customAudioName:
-        typeof parsed.customAudioName === "string" ? parsed.customAudioName : "",
       customBgName:
         typeof parsed.customBgName === "string" ? parsed.customBgName : "",
     };
@@ -253,7 +151,7 @@ export function saveThemeSettings(settings: ThemeSettings): void {
   }
 }
 
-/* ==================== IndexedDB Storage for Custom Image / Audio ==================== */
+/* ==================== IndexedDB Storage for Custom Background Image ==================== */
 
 function openMediaDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -270,7 +168,7 @@ function openMediaDb(): Promise<IDBDatabase> {
 }
 
 export async function saveThemeMedia(
-  key: "bgImage" | "audio",
+  key: "bgImage",
   dataUrl: string
 ): Promise<void> {
   const db = await openMediaDb();
@@ -282,9 +180,7 @@ export async function saveThemeMedia(
   });
 }
 
-export async function getThemeMedia(
-  key: "bgImage" | "audio"
-): Promise<string | null> {
+export async function getThemeMedia(key: "bgImage"): Promise<string | null> {
   try {
     const db = await openMediaDb();
     return await new Promise((resolve) => {
@@ -299,7 +195,7 @@ export async function getThemeMedia(
   }
 }
 
-export async function clearThemeMedia(key: "bgImage" | "audio"): Promise<void> {
+export async function clearThemeMedia(key: "bgImage"): Promise<void> {
   try {
     const db = await openMediaDb();
     await new Promise<void>((resolve) => {
@@ -329,7 +225,6 @@ export interface ResolvedThemePalette {
   accentHover: string;
   accentSoft: string;
   effect: AmbientEffectType;
-  solarTerm: SolarTermInfo;
 }
 
 export function resolveColorMode(mode: ColorModeSetting): boolean {
@@ -343,11 +238,8 @@ export function resolveColorMode(mode: ColorModeSetting): boolean {
 
 export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalette {
   const isDark = resolveColorMode(settings.colorMode);
-  const activeSolar =
-    SOLAR_TERMS.find((t) => t.id === settings.solarTermOverride) ||
-    detectCurrentSolarTerm();
 
-  // Base neutral light/dark tokens with strong WCAG AA contrast
+  // Base neutral light/dark tokens with strong WCAG AA contrast (Minimal has NO effects)
   let canvas = isDark ? "#0D1016" : "#F6F7F8";
   let surface = isDark ? "#171B24" : "#FFFFFF";
   let surfaceMuted = isDark ? "#252B39" : "#EBEDF0";
@@ -359,7 +251,7 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
   let accent = isDark ? "#6B96FF" : "#2557D6";
   let accentHover = isDark ? "#85AAFF" : "#1D46B3";
   let accentSoft = isDark ? "rgba(107, 150, 255, 0.18)" : "#EEF4FF";
-  let effect: AmbientEffectType = "snow";
+  let effect: AmbientEffectType = "none";
 
   if (settings.preset === "christmas") {
     canvas = isDark ? "#0B1410" : "#F4F7F4";
@@ -386,13 +278,7 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
     accent = isDark ? "#F67056" : "#C8231C";
     accentHover = isDark ? "#FF8A73" : "#A61B15";
     accentSoft = isDark ? "rgba(246, 112, 86, 0.18)" : "#FEF2EE";
-    effect = "embers";
-  } else if (settings.preset === "solar") {
-    canvas = isDark ? activeSolar.canvasDark : activeSolar.canvasLight;
-    accent = isDark ? activeSolar.accentDark : activeSolar.accentLight;
-    accentHover = accent;
-    accentSoft = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(0, 0, 0, 0.05)";
-    effect = activeSolar.effect;
+    effect = "pegasus";
   } else if (settings.preset === "custom") {
     const t = settings.customTokens || {};
     if (t.canvasTint) canvas = t.canvasTint;
@@ -403,7 +289,10 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
       accentHover = t.accentColor;
       accentSoft = isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(37, 87, 214, 0.1)";
     }
-    effect = t.effectType || "snow";
+    effect =
+      t.effectType === "snow" || t.effectType === "pegasus"
+        ? t.effectType
+        : "none";
   }
 
   return {
@@ -420,7 +309,6 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
     accentHover,
     accentSoft,
     effect,
-    solarTerm: activeSolar,
   };
 }
 
@@ -482,238 +370,8 @@ export function buildSampleThemeTemplateJson(): CustomThemeTokens {
     canvasTint: "#14110F",
     surfaceTint: "#1E1916",
     inkColor: "#F5EFE6",
-    effectType: "embers",
+    effectType: "pegasus",
     fontFamily: "serif",
     fontSize: "md",
   };
 }
-
-/* ==================== Built-in Web Audio Synth + Custom Audio Loop ==================== */
-
-class ThemeAmbientAudioController {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private stepTimer: number | null = null;
-  private customAudioEl: HTMLAudioElement | null = null;
-  private activeKey = "";
-
-  public sync(options: {
-    enabled: boolean;
-    volume: number;
-    preset: ThemePresetId;
-    solarSeason?: string;
-    customAudioUrl?: string | null;
-  }) {
-    const key = `${options.enabled}|${options.preset}|${options.solarSeason || ""}|${options.customAudioUrl ? "custom" : "synth"}`;
-
-    if (!options.enabled) {
-      this.stopAll();
-      this.activeKey = "";
-      return;
-    }
-
-    if (options.customAudioUrl) {
-      this.stopSynth();
-      if (!this.customAudioEl || this.customAudioEl.src !== options.customAudioUrl) {
-        this.stopCustomAudio();
-        const audio = new Audio(options.customAudioUrl);
-        audio.loop = true;
-        audio.defaultPlaybackRate = 1.0;
-        audio.playbackRate = 1.0;
-        audio.preservesPitch = true;
-        audio.volume = Math.max(0, Math.min(1, options.volume));
-        this.customAudioEl = audio;
-        void audio.play().catch(() => {
-          // Browsers may block autoplay until user interacts
-        });
-      } else {
-        this.customAudioEl.playbackRate = 1.0;
-        this.customAudioEl.volume = Math.max(0, Math.min(1, options.volume));
-        if (this.customAudioEl.paused) {
-          void this.customAudioEl.play().catch(() => {});
-        }
-      }
-      this.activeKey = key;
-      return;
-    }
-
-    this.stopCustomAudio();
-    if (this.activeKey === key && this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(
-        Math.max(0.01, options.volume * 0.28),
-        this.ctx.currentTime,
-        0.1
-      );
-      if (this.ctx.state === "suspended") {
-        void this.ctx.resume().catch(() => {});
-      }
-      return;
-    }
-
-    this.stopSynth();
-    this.startSynth(options.preset, options.solarSeason || "spring", options.volume);
-    this.activeKey = key;
-  }
-
-  private startSynth(preset: ThemePresetId, season: string, volume: number) {
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-
-      const ctx = new AudioCtx();
-      if (ctx.state === "suspended") {
-        void ctx.resume().catch(() => {});
-      }
-
-      const master = ctx.createGain();
-      master.gain.value = Math.max(0.01, volume * 0.28);
-
-      const toneFilter = ctx.createBiquadFilter();
-      toneFilter.type = "lowpass";
-      toneFilter.frequency.value = preset === "christmas" ? 3200 : 2200;
-      toneFilter.connect(master);
-      master.connect(ctx.destination);
-
-      this.ctx = ctx;
-      this.masterGain = master;
-
-      // Flowing melodic patterns at natural musical tempo (~92-104 BPM eighth-note / quarter-note pulse)
-      const patterns: Record<string, { notes: number[]; bass: number[]; stepMs: number }> = {
-        christmas: {
-          // Gentle festive music-box arpeggio in F major / C major
-          notes: [523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 880.0, 698.46, 523.25, 659.25, 783.99, 1046.5],
-          bass: [174.61, 196.0, 130.81],
-          stepMs: 360,
-        },
-        cny: {
-          // Flowing Chinese pentatonic (D E G A B D E)
-          notes: [293.66, 329.63, 392.0, 440.0, 587.33, 440.0, 392.0, 523.25, 440.0, 392.0, 329.63, 293.66],
-          bass: [146.83, 196.0, 164.81],
-          stepMs: 340,
-        },
-        spring: {
-          notes: [261.63, 329.63, 392.0, 493.88, 523.25, 493.88, 392.0, 329.63],
-          bass: [130.81, 174.61, 196.0],
-          stepMs: 380,
-        },
-        summer: {
-          notes: [293.66, 369.99, 440.0, 554.37, 587.33, 440.0, 369.99, 329.63],
-          bass: [146.83, 196.0, 220.0],
-          stepMs: 380,
-        },
-        autumn: {
-          notes: [220.0, 261.63, 329.63, 392.0, 440.0, 392.0, 329.63, 261.63],
-          bass: [110.0, 146.83, 164.81],
-          stepMs: 400,
-        },
-        winter: {
-          notes: [246.94, 293.66, 369.99, 440.0, 493.88, 440.0, 369.99, 293.66],
-          bass: [123.47, 164.81, 196.0],
-          stepMs: 400,
-        },
-        minimal: {
-          // Warm acoustic lo-fi piano progression
-          notes: [261.63, 329.63, 392.0, 493.88, 440.0, 392.0, 329.63, 293.66],
-          bass: [130.81, 110.0, 174.61, 196.0],
-          stepMs: 390,
-        },
-      };
-
-      const activePattern =
-        preset === "christmas"
-          ? patterns.christmas
-          : preset === "cny"
-            ? patterns.cny
-            : preset === "solar"
-              ? patterns[season] || patterns.spring
-              : patterns.minimal;
-
-      let step = 0;
-      const playStep = () => {
-        if (!this.ctx || this.ctx.state !== "running") return;
-        const now = this.ctx.currentTime;
-        const freq = activePattern.notes[step % activePattern.notes.length];
-
-        // Lead melodic note
-        const osc = this.ctx.createOscillator();
-        const env = this.ctx.createGain();
-        osc.type = preset === "christmas" ? "sine" : preset === "cny" ? "triangle" : "triangle";
-        osc.frequency.setValueAtTime(freq, now);
-
-        env.gain.setValueAtTime(0.0001, now);
-        env.gain.exponentialRampToValueAtTime(0.24, now + 0.025);
-        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
-
-        osc.connect(env);
-        env.connect(toneFilter);
-        osc.start(now);
-        osc.stop(now + 0.9);
-
-        // Soft root bass pad on every 4th beat
-        if (step % 4 === 0) {
-          const bassFreq =
-            activePattern.bass[Math.floor(step / 4) % activePattern.bass.length];
-          const bOsc = this.ctx.createOscillator();
-          const bEnv = this.ctx.createGain();
-          bOsc.type = "sine";
-          bOsc.frequency.setValueAtTime(bassFreq, now);
-
-          bEnv.gain.setValueAtTime(0.0001, now);
-          bEnv.gain.exponentialRampToValueAtTime(0.22, now + 0.08);
-          bEnv.gain.exponentialRampToValueAtTime(0.0001, now + 1.55);
-
-          bOsc.connect(bEnv);
-          bEnv.connect(toneFilter);
-          bOsc.start(now);
-          bOsc.stop(now + 1.65);
-        }
-
-        step++;
-      };
-
-      playStep();
-      this.stepTimer = window.setInterval(playStep, activePattern.stepMs);
-    } catch {
-      // Ignore Web Audio errors on restricted devices
-    }
-  }
-
-  private stopSynth() {
-    if (this.stepTimer !== null) {
-      clearInterval(this.stepTimer);
-      this.stepTimer = null;
-    }
-    if (this.ctx) {
-      void this.ctx.close().catch(() => {});
-      this.ctx = null;
-      this.masterGain = null;
-    }
-  }
-
-  private stopCustomAudio() {
-    if (this.customAudioEl) {
-      this.customAudioEl.pause();
-      this.customAudioEl.src = "";
-      this.customAudioEl = null;
-    }
-  }
-
-  public unlock() {
-    if (this.ctx && this.ctx.state === "suspended") {
-      void this.ctx.resume().catch(() => {});
-    }
-    if (this.customAudioEl && this.customAudioEl.paused && this.activeKey) {
-      this.customAudioEl.playbackRate = 1.0;
-      void this.customAudioEl.play().catch(() => {});
-    }
-  }
-
-  public stopAll() {
-    this.stopSynth();
-    this.stopCustomAudio();
-  }
-}
-
-export const themeAudioController = new ThemeAmbientAudioController();

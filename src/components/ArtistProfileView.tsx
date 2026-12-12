@@ -1,6 +1,8 @@
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bookmark,
   BookmarkCheck,
   Camera,
@@ -10,20 +12,133 @@ import {
   Download,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { apiFetch } from "../lib/apiClient";
-import { createId, isAlbumTitleMatch, isArtistMatch, normalizeArtistKey } from "../lib/db";
-import type { ArtistProfile, SeriesProfile, VinylRecord, WishlistItem } from "../types/vinyl";
+import {
+  createId,
+  extractVolumeOrPartToken,
+  isAlbumTitleMatch,
+  isArtistMatch,
+  normalizeArtistKey,
+} from "../lib/db";
+import type {
+  ArtistDiscographyItem,
+  ArtistProfile,
+  SeriesProfile,
+  VinylRecord,
+  WishlistItem,
+} from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
 import { isCompilationVinyl, SeriesCatalogView } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
+
+export interface ReconciledArtistRow {
+  item: ArtistDiscographyItem;
+  matchedVinyl?: VinylRecord;
+  isAutoMatched: boolean;
+  isOwned: boolean;
+}
+
+export function reconcileArtistWithVinyls(
+  profile: ArtistProfile,
+  allVinyls: VinylRecord[]
+): {
+  profile: ArtistProfile;
+  rows: ReconciledArtistRow[];
+  ownedCount: number;
+  totalCount: number;
+  addedItems: boolean;
+} {
+  const artistVinyls = allVinyls.filter((v) => isArtistMatch(v.artist, profile.name));
+  const usedVinylIds = new Set<string>();
+  const matchedByItemId = new Map<string, VinylRecord>();
+
+  // Pass 1: exact title + volume/part token parity
+  for (const item of profile.discography) {
+    const itemToken = extractVolumeOrPartToken(item.title);
+    const match = artistVinyls.find((v) => {
+      if (usedVinylIds.has(v.id)) return false;
+      if (!isAlbumTitleMatch(v.title, item.title)) return false;
+      const vToken = extractVolumeOrPartToken(v.title);
+      return (vToken || null) === (itemToken || null);
+    });
+    if (match) {
+      usedVinylIds.add(match.id);
+      matchedByItemId.set(item.id, match);
+    }
+  }
+
+  // Pass 2: general album title match
+  for (const item of profile.discography) {
+    if (matchedByItemId.has(item.id)) continue;
+    const match = artistVinyls.find(
+      (v) => !usedVinylIds.has(v.id) && isAlbumTitleMatch(v.title, item.title)
+    );
+    if (match) {
+      usedVinylIds.add(match.id);
+      matchedByItemId.set(item.id, match);
+    }
+  }
+
+  const unmatchedOwned = artistVinyls.filter((v) => !usedVinylIds.has(v.id));
+  const nextDiscography = [...profile.discography];
+
+  for (const v of unmatchedOwned) {
+    const newItem: ArtistDiscographyItem = {
+      id: createId("disc"),
+      title: v.title,
+      year: v.year || "",
+      type: v.isCompilation ? "精选合辑" : "录音室专辑",
+      description:
+        v.notes ||
+        [v.genre, v.label].filter(Boolean).join(" · ") ||
+        "已根据本地实收唱片自动补全至专辑清单",
+      manualOwned: false,
+      excludedAutoMatch: false,
+    };
+    nextDiscography.push(newItem);
+    usedVinylIds.add(v.id);
+    matchedByItemId.set(newItem.id, v);
+  }
+
+  const nextProfile: ArtistProfile =
+    unmatchedOwned.length > 0
+      ? {
+          ...profile,
+          discography: nextDiscography,
+          updatedAt: Date.now(),
+        }
+      : profile;
+
+  const rows: ReconciledArtistRow[] = nextDiscography.map((item) => {
+    const matchedVinyl = matchedByItemId.get(item.id);
+    const isAutoMatched = Boolean(matchedVinyl && !item.excludedAutoMatch);
+    const isOwned = Boolean(isAutoMatched || item.manualOwned);
+    return {
+      item,
+      matchedVinyl,
+      isAutoMatched,
+      isOwned,
+    };
+  });
+
+  return {
+    profile: nextProfile,
+    rows,
+    ownedCount: rows.filter((r) => r.isOwned).length,
+    totalCount: rows.length,
+    addedItems: unmatchedOwned.length > 0,
+  };
+}
 
 interface ArtistProfileViewProps {
   vinyls: VinylRecord[];
@@ -64,6 +179,8 @@ interface ArtistProfileViewProps {
 }
 
 type ChecklistFilter = "all" | "owned" | "missing";
+type ArtistSortBy = "title" | "addedAt" | "playCount";
+type ArtistSortOrder = "asc" | "desc";
 
 export function ArtistProfileView({
   vinyls,
@@ -94,6 +211,8 @@ export function ArtistProfileView({
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [checklistFilter, setChecklistFilter] = useState<ChecklistFilter>("all");
+  const [sortBy, setSortBy] = useState<ArtistSortBy>("title");
+  const [sortOrder, setSortOrder] = useState<ArtistSortOrder>("asc");
   const [batchCachingProgress, setBatchCachingProgress] = useState<{
     done: number;
     total: number;
@@ -108,12 +227,18 @@ export function ArtistProfileView({
   const [newAlbumDesc, setNewAlbumDesc] = useState("");
   const [newAlbumOwned, setNewAlbumOwned] = useState(false);
   const [copyTemplateKey, setCopyTemplateKey] = useState("");
+  const [isEditingTotalAlbums, setIsEditingTotalAlbums] = useState(false);
+  const [totalAlbumsDraft, setTotalAlbumsDraft] = useState("");
 
   useEffect(() => {
     setConfirmDeleteDetail(false);
     setConfirmDeleteDiscId(null);
     setIsAddingAlbum(false);
     setCopyTemplateKey("");
+    setSortBy("title");
+    setSortOrder("asc");
+    setIsEditingTotalAlbums(false);
+    setTotalAlbumsDraft("");
     if (selectedSeriesTarget) {
       setSubMode("series");
     } else if (selectedArtistName) {
@@ -233,6 +358,16 @@ export function ArtistProfileView({
     return vinyls.filter((v) => isArtistMatch(v.artist, selectedArtistName));
   }, [vinyls, selectedArtistName]);
 
+  const activeReconciled = useMemo(() => {
+    if (!activeProfile) return null;
+    return reconcileArtistWithVinyls(activeProfile, vinyls);
+  }, [activeProfile, vinyls]);
+
+  useEffect(() => {
+    if (!activeReconciled || !activeReconciled.addedItems) return;
+    void onSaveArtistProfile(activeReconciled.profile);
+  }, [activeReconciled, onSaveArtistProfile]);
+
   useEffect(() => {
     setChecklistFilter("all");
     setFetchError(null);
@@ -275,7 +410,7 @@ export function ArtistProfileView({
         }
       }
 
-      const profile: ArtistProfile = {
+      const baseProfile: ArtistProfile = {
         artistKey: key,
         name: payload.name || artistName,
         birthDate:
@@ -300,8 +435,14 @@ export function ArtistProfileView({
               };
             })
           : [],
+        customTotalAlbums:
+          forceRefresh && rawCachedProfile
+            ? rawCachedProfile.customTotalAlbums
+            : undefined,
         updatedAt: Date.now(),
       };
+
+      const profile = reconcileArtistWithVinyls(baseProfile, vinyls).profile;
 
       if (!isProfileValid(profile)) {
         throw new Error("生成的艺术家档案不完整，请点击重试。");
@@ -336,7 +477,7 @@ export function ArtistProfileView({
         });
         if (res.ok) {
           const payload = await res.json();
-          const profile: ArtistProfile = {
+          const baseProfile: ArtistProfile = {
             artistKey: key,
             name: payload.name || target.name,
             birthDate:
@@ -360,6 +501,7 @@ export function ArtistProfileView({
               : [],
             updatedAt: Date.now(),
           };
+          const profile = reconcileArtistWithVinyls(baseProfile, vinyls).profile;
           if (isProfileValid(profile)) {
             await onSaveArtistProfile(profile);
           }
@@ -454,27 +596,27 @@ export function ArtistProfileView({
     onSelectArtistName(target);
   }
 
-  // Enrich discography checklist with local shelf matches
+  // Enrich discography checklist with 1-to-1 reconciled local shelf matches, preserving shelf title edits
   const checklistItems = useMemo(() => {
-    if (!activeProfile) return [];
-    return activeProfile.discography.map((item) => {
-      const matchedVinyl = ownedByArtist.find((v) => isAlbumTitleMatch(v.title, item.title));
-      const isAutoMatched = Boolean(matchedVinyl && !item.excludedAutoMatch);
-      const isOwned = Boolean(isAutoMatched || item.manualOwned);
+    if (!activeProfile || !activeReconciled) return [];
+    return activeReconciled.rows.map((r) => {
+      const displayTitle = r.matchedVinyl?.title?.trim() || r.item.title;
       const inWishlist = wishlist.some(
         (w) =>
           normalizeArtistKey(w.artist) === activeProfile.artistKey &&
-          isAlbumTitleMatch(w.title, item.title)
+          (isAlbumTitleMatch(w.title, r.item.title) ||
+            isAlbumTitleMatch(w.title, displayTitle))
       );
       return {
-        ...item,
-        matchedVinyl,
-        isAutoMatched,
-        isOwned,
+        ...r.item,
+        displayTitle,
+        matchedVinyl: r.matchedVinyl,
+        isAutoMatched: r.isAutoMatched,
+        isOwned: r.isOwned,
         inWishlist,
       };
     });
-  }, [activeProfile, ownedByArtist, wishlist]);
+  }, [activeProfile, activeReconciled, wishlist]);
 
   // Copyable album templates from same series / local collection / current discography
   const copyableTemplates = useMemo(() => {
@@ -547,13 +689,74 @@ export function ArtistProfileView({
 
   const ownedCount = checklistItems.filter((i) => i.isOwned).length;
   const totalCount = checklistItems.length;
-  const progressPercent = totalCount > 0 ? Math.round((ownedCount / totalCount) * 100) : 0;
+  const displayTotalCount =
+    activeProfile?.customTotalAlbums && activeProfile.customTotalAlbums > 0
+      ? Math.floor(activeProfile.customTotalAlbums)
+      : totalCount;
+  const progressPercent =
+    displayTotalCount > 0
+      ? Math.min(100, Math.round((ownedCount / displayTotalCount) * 100))
+      : 0;
+
+  async function handleSaveTotalAlbums(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProfile) return;
+    const parsed = Math.floor(Number(totalAlbumsDraft.trim()));
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    await onSaveArtistProfile({
+      ...activeProfile,
+      customTotalAlbums: Math.min(9999, parsed),
+      updatedAt: Date.now(),
+    });
+    setIsEditingTotalAlbums(false);
+  }
+
+  async function handleResetTotalAlbums() {
+    if (!activeProfile) return;
+    const { customTotalAlbums: _removed, ...rest } = activeProfile;
+    await onSaveArtistProfile({
+      ...rest,
+      updatedAt: Date.now(),
+    });
+    setIsEditingTotalAlbums(false);
+    setTotalAlbumsDraft("");
+  }
 
   const visibleChecklist = useMemo(() => {
-    if (checklistFilter === "owned") return checklistItems.filter((i) => i.isOwned);
-    if (checklistFilter === "missing") return checklistItems.filter((i) => !i.isOwned);
-    return checklistItems;
-  }, [checklistItems, checklistFilter]);
+    const filtered =
+      checklistFilter === "owned"
+        ? checklistItems.filter((i) => i.isOwned)
+        : checklistFilter === "missing"
+          ? checklistItems.filter((i) => !i.isOwned)
+          : checklistItems;
+
+    const dir = sortOrder === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "addedAt") {
+        const aTime = a.matchedVinyl?.createdAt;
+        const bTime = b.matchedVinyl?.createdAt;
+        if (aTime !== undefined && bTime !== undefined && aTime !== bTime) {
+          return (aTime - bTime) * dir;
+        }
+        if (aTime !== undefined && bTime === undefined) return -1;
+        if (aTime === undefined && bTime !== undefined) return 1;
+      } else if (sortBy === "playCount") {
+        const aPlays = a.matchedVinyl ? a.matchedVinyl.playCount || 0 : undefined;
+        const bPlays = b.matchedVinyl ? b.matchedVinyl.playCount || 0 : undefined;
+        if (aPlays !== undefined && bPlays !== undefined && aPlays !== bPlays) {
+          return (aPlays - bPlays) * dir;
+        }
+        if (aPlays !== undefined && bPlays === undefined) return -1;
+        if (aPlays === undefined && bPlays !== undefined) return 1;
+      }
+      return (
+        a.displayTitle.localeCompare(b.displayTitle, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) * dir
+      );
+    });
+  }, [checklistItems, checklistFilter, sortBy, sortOrder]);
 
   const compilationCount = useMemo(
     () => vinyls.filter((v) => isCompilationVinyl(v)).length,
@@ -707,13 +910,71 @@ export function ArtistProfileView({
                 </p>
               </div>
 
-              <div className="w-full lg:w-80 shrink-0 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA]">
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="font-medium text-[#5B6270]">核心专辑集碟进度</span>
-                  <span className="font-mono font-semibold tabular-nums text-[#111318]">
-                    已收录 {ownedCount} / {totalCount} 张（{progressPercent}%）
+              <div className="w-full lg:w-80 shrink-0 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#5B6270] shrink-0">
+                    核心专辑集碟进度
                   </span>
+                  <div className="font-mono font-semibold tabular-nums text-[#111318] flex items-center gap-1 min-w-0">
+                    <span>已收录 {ownedCount} /</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTotalAlbumsDraft(String(displayTotalCount));
+                        setIsEditingTotalAlbums((prev) => !prev);
+                      }}
+                      title="点击修改核心专辑总张数"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#E2E5EA] bg-white hover:border-[#2557D6] text-[#2557D6] transition-colors cursor-pointer"
+                    >
+                      <span>{displayTotalCount}</span>
+                      <Pencil className="w-3 h-3 shrink-0" />
+                    </button>
+                    <span>张（{progressPercent}%）</span>
+                  </div>
                 </div>
+
+                {isEditingTotalAlbums && (
+                  <form
+                    onSubmit={(e) => void handleSaveTotalAlbums(e)}
+                    className="flex items-center gap-1.5 pt-0.5"
+                  >
+                    <input
+                      type="number"
+                      min={1}
+                      max={9999}
+                      inputMode="numeric"
+                      value={totalAlbumsDraft}
+                      onChange={(e) => setTotalAlbumsDraft(e.target.value)}
+                      placeholder="总张数"
+                      aria-label="修改核心专辑总张数"
+                      className="w-20 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-mono tabular-nums text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium cursor-pointer shrink-0"
+                    >
+                      确定
+                    </button>
+                    {activeProfile.customTotalAlbums ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleResetTotalAlbums()}
+                        className="min-h-[34px] px-2 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[11px] font-medium text-[#5B6270] cursor-pointer shrink-0"
+                      >
+                        自动({totalCount})
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingTotalAlbums(false)}
+                      aria-label="取消修改总张数"
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#111318] cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                )}
+
                 <div className="h-2 w-full rounded-full bg-[#E2E5EA] overflow-hidden">
                   <div
                     className="h-full bg-[#2557D6] transition-all duration-300"
@@ -823,6 +1084,69 @@ export function ArtistProfileView({
                         </button>
                       </div>
                     </div>
+                  </div>
+
+                  {/* Sort Controls (single row on both mobile and desktop) */}
+                  <div className="flex items-center justify-between gap-2 flex-nowrap">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs text-[#5B6270] shrink-0 hidden sm:inline">
+                        排序：
+                      </span>
+                      <div className="flex items-center gap-0.5 sm:gap-1 p-1 bg-[#EBEDF0] rounded-lg min-w-0">
+                        {(
+                          [
+                            { key: "title", label: "名称字母" },
+                            { key: "addedAt", label: "加入时间" },
+                            { key: "playCount", label: "听歌次数" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => {
+                              if (sortBy === opt.key) {
+                                setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
+                              } else {
+                                setSortBy(opt.key);
+                                setSortOrder(opt.key === "title" ? "asc" : "desc");
+                              }
+                            }}
+                            className={`min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                              sortBy === opt.key
+                                ? "bg-white text-[#111318] shadow-xs"
+                                : "text-[#5B6270]"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
+                      }
+                      aria-label={
+                        sortOrder === "asc"
+                          ? "当前升序，点击切换为降序"
+                          : "当前降序，点击切换为升序"
+                      }
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[11px] sm:text-xs font-medium text-[#111318] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {sortOrder === "asc" ? (
+                        <>
+                          <ArrowUp className="w-3.5 h-3.5 text-[#2557D6]" />
+                          <span>升序</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowDown className="w-3.5 h-3.5 text-[#2557D6]" />
+                          <span>降序</span>
+                        </>
+                      )}
+                    </button>
                   </div>
 
                   {isAddingAlbum && (
@@ -973,14 +1297,17 @@ export function ArtistProfileView({
                   <ul className="divide-y divide-[#E2E5EA]">
                     {visibleChecklist.map((item) => {
                       const matched = item.matchedVinyl;
+                      const descLine = (item.description || "").trim();
                       return (
                         <li
                           key={item.id}
-                          className={`p-4 md:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
-                            item.isOwned ? "bg-[#F9FAFB]" : "bg-white"
+                          className={`px-4 py-3 md:px-6 transition-colors ${
+                            item.isOwned
+                              ? "bg-[#F9FAFB]"
+                              : "bg-white hover:bg-[#F6F7F8]/60"
                           }`}
                         >
-                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <div className="flex items-center gap-3 min-w-0">
                             {/* Interactive Checkbox (works for both auto-matched and manual items) */}
                             <button
                               type="button"
@@ -992,8 +1319,8 @@ export function ArtistProfileView({
                                     ? "点击恢复自动匹配勾选"
                                     : "点击勾选为已拥有"
                               }
-                              aria-label={`${item.title} ${item.isOwned ? "已收录" : "未收录"}`}
-                              className={`mt-0.5 w-6 h-6 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              aria-label={`${item.displayTitle} ${item.isOwned ? "已收录" : "未收录"}`}
+                              className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
                                 item.isOwned
                                   ? "bg-[#2557D6] border-[#2557D6] text-white hover:bg-[#1D46B3]"
                                   : "bg-white border-[#CBD5E1] hover:border-[#2557D6]"
@@ -1002,156 +1329,178 @@ export function ArtistProfileView({
                               {item.isOwned && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
                             </button>
 
-                            {matched && (
+                            {matched ? (
                               <button
                                 type="button"
                                 onClick={() => onSelectVinyl(matched)}
-                                className="w-12 h-12 rounded-lg overflow-hidden border border-[#E2E5EA] shrink-0 cursor-pointer"
+                                className="w-10 h-10 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0 cursor-pointer"
                               >
                                 <CoverImage
                                   src={matched.coverImage}
-                                  alt={matched.title}
-                                  title={matched.title}
+                                  alt={item.displayTitle}
+                                  compact
                                   className="w-full h-full object-cover"
                                 />
                               </button>
+                            ) : (
+                              <div className="w-10 h-10 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0">
+                                <CoverImage
+                                  src={undefined}
+                                  alt={item.displayTitle}
+                                  compact
+                                  className="w-full h-full"
+                                />
+                              </div>
                             )}
 
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline gap-2 flex-wrap">
-                                {matched ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => onSelectVinyl(matched)}
-                                    className="text-sm font-semibold text-[#111318] hover:text-[#2557D6] hover:underline text-left cursor-pointer"
-                                  >
-                                    {item.title}
-                                  </button>
-                                ) : (
-                                  <span className="text-sm font-semibold text-[#111318]">
-                                    {item.title}
-                                  </span>
-                                )}
-                                <span className="text-xs font-mono tabular-nums text-[#5B6270]">
-                                  {item.year} · {item.type}
-                                </span>
-                              </div>
+                              {/* Line 1: Single-line Title + Right-aligned Actions / Remove */}
+                              <div className="flex items-center justify-between gap-2 min-w-0">
+                                <div className="min-w-0 flex-1">
+                                  {matched ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectVinyl(matched)}
+                                      title={item.displayTitle}
+                                      className="block w-full truncate text-left text-sm leading-5 font-semibold text-[#111318] hover:text-[#2557D6] hover:underline cursor-pointer"
+                                    >
+                                      {item.displayTitle}
+                                    </button>
+                                  ) : (
+                                    <p
+                                      title={item.displayTitle}
+                                      className="truncate text-sm leading-5 font-semibold text-[#111318]"
+                                    >
+                                      {item.displayTitle}
+                                    </p>
+                                  )}
+                                </div>
 
-                              <p className="text-xs text-[#5B6270] mt-1 leading-relaxed">
-                                {item.description}
-                              </p>
-
-                              {item.isOwned ? (
-                                <p className="mt-1.5 text-xs font-medium text-[#15803D] tabular-nums">
-                                  {item.isAutoMatched && matched
-                                    ? `✓ 已收录于藏品架 · 已听 ${matched.playCount} 次`
-                                    : "✓ 已手动标记拥有"}
-                                </p>
-                              ) : matched && item.excludedAutoMatch ? (
-                                <p className="mt-1.5 text-xs text-[#8D95A5]">
-                                  已手动取消勾选（本地有同名唱片，点左侧方框可恢复匹配）
-                                </p>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0 pl-9 sm:pl-0 flex-wrap">
-                            {!item.isOwned && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={item.inWishlist}
-                                  onClick={() =>
-                                    void onAddToWishlist({
-                                      title: item.title,
-                                      artist: activeProfile.name,
-                                      year: item.year,
-                                      genre: activeProfile.primaryGenres[0] || "Vinyl",
-                                      reason: item.description,
-                                    })
-                                  }
-                                  className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                                    item.inWishlist
-                                      ? "bg-[#F6F7F8] border-[#E2E5EA] text-[#5B6270] cursor-default"
-                                      : "bg-white border-[#E2E5EA] hover:bg-[#F6F7F8] text-[#111318]"
-                                  }`}
-                                >
-                                  {item.inWishlist ? (
-                                    <>
-                                      <BookmarkCheck className="w-3.5 h-3.5 text-[#2557D6]" />
-                                      <span>已想收</span>
-                                    </>
+                                <div className="shrink-0 flex items-center gap-1">
+                                  {confirmDeleteDiscId === item.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteDiscId(null)}
+                                        className="min-h-[28px] px-2 py-0.5 rounded border border-[#E2E5EA] bg-white text-[11px] text-[#111318] cursor-pointer"
+                                      >
+                                        取消
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleRemoveDiscographyItem(item.id)}
+                                        className="min-h-[28px] px-2 py-0.5 rounded bg-[#DC2626] text-white text-[11px] font-medium cursor-pointer"
+                                      >
+                                        移出
+                                      </button>
+                                      {matched && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRemoveDiscographyItem(
+                                              item.id,
+                                              matched.id,
+                                              true
+                                            )
+                                          }
+                                          className="min-h-[28px] px-2 py-0.5 rounded bg-[#991B1B] text-white text-[11px] font-medium cursor-pointer"
+                                        >
+                                          并删
+                                        </button>
+                                      )}
+                                    </div>
                                   ) : (
                                     <>
-                                      <Bookmark className="w-3.5 h-3.5" />
-                                      <span>加入想收</span>
+                                      {!item.isOwned && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={item.inWishlist}
+                                            onClick={() =>
+                                              void onAddToWishlist({
+                                                title: item.displayTitle,
+                                                artist: activeProfile.name,
+                                                year: item.year,
+                                                genre: activeProfile.primaryGenres[0] || "Vinyl",
+                                                reason: item.description,
+                                              })
+                                            }
+                                            className={`min-h-[28px] px-2 py-0.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                                              item.inWishlist
+                                                ? "bg-[#F6F7F8] border-[#E2E5EA] text-[#5B6270] cursor-default"
+                                                : "bg-white border-[#E2E5EA] hover:bg-[#F6F7F8] text-[#111318]"
+                                            }`}
+                                          >
+                                            {item.inWishlist ? (
+                                              <BookmarkCheck className="w-3 h-3 text-[#2557D6]" />
+                                            ) : (
+                                              <Bookmark className="w-3 h-3" />
+                                            )}
+                                            <span className="hidden sm:inline">
+                                              {item.inWishlist ? "已想收" : "想收"}
+                                            </span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              onOpenCaptureForAlbum({
+                                                title: item.displayTitle,
+                                                artist: activeProfile.name,
+                                                year: item.year,
+                                                genre: activeProfile.primaryGenres[0] || "Jazz",
+                                              })
+                                            }
+                                            className="min-h-[28px] px-2 py-0.5 rounded-md bg-[#2557D6] hover:bg-[#1D46B3] text-white text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                          >
+                                            <Camera className="w-3 h-3" />
+                                            <span className="hidden sm:inline">拍照</span>
+                                          </button>
+                                        </>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (matched) {
+                                            setConfirmDeleteDiscId(item.id);
+                                          } else {
+                                            void handleRemoveDiscographyItem(item.id);
+                                          }
+                                        }}
+                                        title="从专辑清单移除"
+                                        aria-label={`移除 ${item.displayTitle}`}
+                                        className="min-h-[28px] px-2 py-0.5 rounded-md text-xs text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>移除</span>
+                                      </button>
                                     </>
                                   )}
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenCaptureForAlbum({
-                                      title: item.title,
-                                      artist: activeProfile.name,
-                                      year: item.year,
-                                      genre: activeProfile.primaryGenres[0] || "Jazz",
-                                    })
-                                  }
-                                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                                >
-                                  <Camera className="w-3.5 h-3.5" />
-                                  <span>拍照收录</span>
-                                </button>
-                              </>
-                            )}
-
-                            {confirmDeleteDiscId === item.id ? (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteDiscId(null)}
-                                  className="min-h-[36px] px-2.5 py-1 rounded border border-[#E2E5EA] bg-white text-xs text-[#111318] cursor-pointer"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleRemoveDiscographyItem(item.id)}
-                                  className="min-h-[36px] px-2.5 py-1 rounded bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
-                                >
-                                  移出清单
-                                </button>
-                                {matched && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleRemoveDiscographyItem(item.id, matched.id, true)
-                                    }
-                                    className="min-h-[36px] px-2.5 py-1 rounded bg-[#991B1B] text-white text-xs font-medium cursor-pointer"
-                                  >
-                                    并删唱片
-                                  </button>
-                                )}
+                                </div>
                               </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (matched) {
-                                    setConfirmDeleteDiscId(item.id);
-                                  } else {
-                                    void handleRemoveDiscographyItem(item.id);
-                                  }
-                                }}
-                                title="从专辑清单移除"
-                                aria-label={`从清单移除 ${item.title}`}
-                                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
+
+                              {/* Line 2: Single-line description */}
+                              <p className="truncate text-xs leading-[18px] text-[#5B6270] mt-0.5 tabular-nums">
+                                {item.isOwned ? (
+                                  <>
+                                    <span className="font-medium text-[#15803D]">
+                                      {item.isAutoMatched && matched
+                                        ? `✓ 已听 ${matched.playCount} 次`
+                                        : "✓ 已手动标记拥有"}
+                                    </span>
+                                    {descLine ? ` · ${descLine}` : ""}
+                                  </>
+                                ) : matched && item.excludedAutoMatch ? (
+                                  <>
+                                    <span className="text-[#8D95A5]">已取消勾选</span>
+                                    {descLine ? ` · ${descLine}` : ""}
+                                  </>
+                                ) : (
+                                  descLine || "待收集专辑"
+                                )}
+                              </p>
+                            </div>
                           </div>
                         </li>
                       );
@@ -1330,7 +1679,15 @@ export function ArtistProfileView({
           {filteredDirectory.map((item) => {
             const cached = findCachedArtist(item.name);
             const hasValidCache = isProfileValid(cached);
-            const totalCore = hasValidCache ? cached.discography.length : 0;
+            const reconciledCard = hasValidCache
+              ? reconcileArtistWithVinyls(cached, vinyls)
+              : null;
+            const totalCore = reconciledCard
+              ? cached?.customTotalAlbums && cached.customTotalAlbums > 0
+                ? Math.floor(cached.customTotalAlbums)
+                : reconciledCard.totalCount
+              : 0;
+            const ownedNum = reconciledCard ? reconciledCard.ownedCount : item.ownedCount;
             const isConfirming = confirmDeleteArtistKey === item.artistKey;
             return (
               <div
@@ -1356,7 +1713,7 @@ export function ArtistProfileView({
                         {item.name}
                       </h2>
                       <p className="text-xs text-[#5B6270] mt-1 tabular-nums truncate">
-                        已收 {item.ownedCount} 张 · 累计听 {item.totalSpins} 次
+                        已收 {ownedNum} 张 · 累计听 {item.totalSpins} 次
                         {totalCore > 0 ? ` · 核心共 ${totalCore} 张` : ""}
                       </p>
                       <p className="text-xs mt-0.5 truncate">

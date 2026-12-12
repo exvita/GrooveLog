@@ -87,6 +87,7 @@ export interface ArtistProfile {
   biography: string[];
   milestones: ArtistMilestone[];
   discography: ArtistDiscographyItem[];
+  customTotalAlbums?: number;
   updatedAt: number;
 }
 
@@ -108,6 +109,7 @@ export interface SeriesProfile {
   eraAndStyle: string;
   overview: string[];
   volumes: SeriesVolumeItem[];
+  customTotalVolumes?: number;
   updatedAt: number;
 }
 

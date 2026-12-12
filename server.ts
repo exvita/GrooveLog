@@ -1550,6 +1550,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get("/download/groovelog-demo.mp4", (_req: Request, res: Response) => {
+    const demoPath = path.resolve(
+      __dirname,
+      ".aistudio/artifacts/brain/21dcb0ee-7c12-4073-9c48-ad9f837cf2f7/groovelog_demo_30s.mp4"
+    );
+    if (!fs.existsSync(demoPath)) {
+      res.status(404).json({ error: "Demo file not found." });
+      return;
+    }
+    res.download(demoPath, "groovelog_demo_30s.mp4");
+  });
+
   // 0. 测试当前配置的 API Key 与接口连通性
   app.post("/api/config/test", async (req: Request, res: Response) => {
     try {

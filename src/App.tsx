@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AmbientEffects } from "./components/AmbientEffects";
 import { ApiSettingsModal } from "./components/ApiSettingsModal";
-import { ArtistProfileView } from "./components/ArtistProfileView";
+import { ArtistProfileView, reconcileArtistWithVinyls } from "./components/ArtistProfileView";
 import { BackupModal } from "./components/BackupModal";
 import { CaptureDrawer } from "./components/CaptureDrawer";
 import { OfflineBanner } from "./components/PWAInstallButton";
 import { RecommendationsView } from "./components/RecommendationsView";
-import { isSeriesProfileValid } from "./components/SeriesCatalogView";
+import {
+  isSeriesProfileValid,
+  reconcileSeriesWithVinyls,
+} from "./components/SeriesCatalogView";
 import type { SeriesTarget } from "./components/SeriesCatalogView";
 import { SettingsView } from "./components/SettingsView";
 import { StatsView } from "./components/StatsView";
@@ -26,7 +29,6 @@ import {
   loadThemeSettings,
   saveThemeMedia,
   saveThemeSettings,
-  themeAudioController,
 } from "./lib/theme";
 import type { ThemeSettings } from "./lib/theme";
 import {
@@ -47,6 +49,7 @@ import {
   getHiddenArchiveKeys,
   isAlbumTitleMatch,
   isArtistMatch,
+  isSeriesNameMatch,
   isVariousArtists,
   normalizeArtistKey,
   normalizeSeriesKey,
@@ -121,7 +124,6 @@ export default function App() {
     loadThemeSettings()
   );
   const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
-  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
   const [systemDarkTick, setSystemDarkTick] = useState(0);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -149,50 +151,13 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([getThemeMedia("bgImage"), getThemeMedia("audio")]).then(
-      ([bg, audio]) => {
-        if (!active) return;
-        setCustomBgUrl(bg);
-        setCustomAudioUrl(audio);
-      }
-    );
+    void getThemeMedia("bgImage").then((bg) => {
+      if (!active) return;
+      setCustomBgUrl(bg);
+    });
     return () => {
       active = false;
     };
-  }, []);
-
-  useEffect(() => {
-    themeAudioController.sync({
-      enabled: themeSettings.musicEnabled,
-      volume: themeSettings.musicVolume,
-      preset: themeSettings.preset,
-      solarSeason: resolvedPalette.solarTerm.season,
-      customAudioUrl: themeSettings.hasCustomAudio ? customAudioUrl : null,
-    });
-  }, [
-    themeSettings.musicEnabled,
-    themeSettings.musicVolume,
-    themeSettings.preset,
-    themeSettings.hasCustomAudio,
-    resolvedPalette.solarTerm.season,
-    customAudioUrl,
-  ]);
-
-  useEffect(() => {
-    if (!themeSettings.musicEnabled) return;
-    const handleUnlock = () => {
-      themeAudioController.unlock();
-    };
-    window.addEventListener("pointerdown", handleUnlock, { passive: true });
-    window.addEventListener("keydown", handleUnlock, { passive: true });
-    return () => {
-      window.removeEventListener("pointerdown", handleUnlock);
-      window.removeEventListener("keydown", handleUnlock);
-    };
-  }, [themeSettings.musicEnabled]);
-
-  useEffect(() => {
-    return () => themeAudioController.stopAll();
   }, []);
 
   useEffect(() => {
@@ -249,7 +214,7 @@ export default function App() {
         });
         if (!res.ok) return;
         const payload = await res.json();
-        const profile: ArtistProfile = {
+        const baseProfile: ArtistProfile = {
           artistKey: key,
           name: payload.name || artistName,
           birthDate:
@@ -273,6 +238,7 @@ export default function App() {
             : [],
           updatedAt: Date.now(),
         };
+        const profile = reconcileArtistWithVinyls(baseProfile, vinylsRef.current).profile;
         if (isValidArtistRecord(profile)) {
           await saveArtistProfile(profile);
           setArtists((prev) => {
@@ -297,10 +263,12 @@ export default function App() {
           (s) =>
             (candidateName &&
               (s.seriesKey === normalizeSeriesKey(candidateName) ||
+                isSeriesNameMatch(s.seriesName, candidateName) ||
                 isAlbumTitleMatch(s.seriesName, candidateName))) ||
             s.volumes.some((vol) => isAlbumTitleMatch(vol.title, record.title))
         );
         if (isSeriesProfileValid(existing)) {
+          let nextVinyls = vinylsRef.current;
           if (!record.seriesName && existing.seriesName) {
             const updatedRecord: VinylRecord = {
               ...record,
@@ -308,8 +276,21 @@ export default function App() {
               seriesName: existing.seriesName,
             };
             await saveVinyl(updatedRecord);
-            setVinyls((prev) =>
-              prev.map((v) => (v.id === updatedRecord.id ? updatedRecord : v))
+            nextVinyls = vinylsRef.current.map((v) =>
+              v.id === updatedRecord.id ? updatedRecord : v
+            );
+            vinylsRef.current = nextVinyls;
+            setVinyls(nextVinyls);
+          }
+          const reconciledExisting = reconcileSeriesWithVinyls(existing, nextVinyls);
+          if (reconciledExisting.addedVolumes) {
+            await saveSeriesProfile(reconciledExisting.profile);
+            setSeriesList((prev) =>
+              prev.map((s) =>
+                s.seriesKey === reconciledExisting.profile.seriesKey
+                  ? reconciledExisting.profile
+                  : s
+              )
             );
           }
           return;
@@ -332,7 +313,7 @@ export default function App() {
         const resolvedName = String(
           payload.seriesName || candidateName || record.title
         ).trim();
-        const profile: SeriesProfile = {
+        const baseProfile: SeriesProfile = {
           seriesKey: normalizeSeriesKey(resolvedName),
           seriesName: resolvedName,
           curatorOrLabel: payload.curatorOrLabel || "",
@@ -352,6 +333,8 @@ export default function App() {
           updatedAt: Date.now(),
         };
 
+        const profile = reconcileSeriesWithVinyls(baseProfile, vinylsRef.current).profile;
+
         if (isSeriesProfileValid(profile)) {
           await saveSeriesProfile(profile);
           setSeriesList((prev) => {
@@ -367,9 +350,11 @@ export default function App() {
               seriesName: profile.seriesName,
             };
             await saveVinyl(updatedRecord);
-            setVinyls((prev) =>
-              prev.map((v) => (v.id === updatedRecord.id ? updatedRecord : v))
+            const nextVinyls = vinylsRef.current.map((v) =>
+              v.id === updatedRecord.id ? updatedRecord : v
             );
+            vinylsRef.current = nextVinyls;
+            setVinyls(nextVinyls);
           }
         }
       } catch {
@@ -563,7 +548,7 @@ export default function App() {
     }
   }
 
-  async function handleSaveArtistProfile(profile: ArtistProfile) {
+  const handleSaveArtistProfile = useCallback(async (profile: ArtistProfile) => {
     await saveArtistProfile(profile);
     setArtists((prev) => {
       const exists = prev.some((a) => a.artistKey === profile.artistKey);
@@ -571,7 +556,7 @@ export default function App() {
         ? prev.map((a) => (a.artistKey === profile.artistKey ? profile : a))
         : [profile, ...prev];
     });
-  }
+  }, []);
 
   async function handleDeleteArtist(
     artistKey: string,
@@ -618,7 +603,7 @@ export default function App() {
     }
   }
 
-  async function handleSaveSeriesProfile(profile: SeriesProfile) {
+  const handleSaveSeriesProfile = useCallback(async (profile: SeriesProfile) => {
     await saveSeriesProfile(profile);
     setSeriesList((prev) => {
       const exists = prev.some((s) => s.seriesKey === profile.seriesKey);
@@ -626,7 +611,7 @@ export default function App() {
         ? prev.map((s) => (s.seriesKey === profile.seriesKey ? profile : s))
         : [profile, ...prev];
     });
-  }
+  }, []);
 
   async function handleDeleteSeries(
     seriesKey: string,
@@ -670,17 +655,23 @@ export default function App() {
     }
   }
 
-  async function handleLinkVinylToSeries(vinylId: string, seriesName: string) {
-    const target = vinyls.find((v) => v.id === vinylId);
-    if (!target) return;
-    const updated: VinylRecord = {
-      ...target,
-      isCompilation: true,
-      seriesName,
-    };
-    await saveVinyl(updated);
-    setVinyls((prev) => prev.map((v) => (v.id === vinylId ? updated : v)));
-  }
+  const handleLinkVinylToSeries = useCallback(
+    async (vinylId: string, seriesName: string) => {
+      const target = vinylsRef.current.find((v) => v.id === vinylId);
+      if (!target) return;
+      const updated: VinylRecord = {
+        ...target,
+        isCompilation: true,
+        seriesName,
+      };
+      await saveVinyl(updated);
+      const nextVinyls = vinylsRef.current.map((v) => (v.id === vinylId ? updated : v));
+      vinylsRef.current = nextVinyls;
+      setVinyls(nextVinyls);
+      showToast(`已将《${target.title}》归入「${seriesName}」`);
+    },
+    [showToast]
+  );
 
   async function handleUpdateRecommendations(bundle: RecommendationBundle) {
     const cached = await saveCachedRecommendations(bundle);
@@ -837,37 +828,9 @@ export default function App() {
     }));
   }
 
-  async function handleImportAudio(file: File) {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("读取音频文件失败"));
-      reader.readAsDataURL(file);
-    });
-    await saveThemeMedia("audio", dataUrl);
-    setCustomAudioUrl(dataUrl);
-    setThemeSettings((prev) => ({
-      ...prev,
-      hasCustomAudio: true,
-      customAudioName: file.name,
-      musicEnabled: true,
-    }));
-  }
-
-  async function handleClearAudio() {
-    await clearThemeMedia("audio");
-    setCustomAudioUrl(null);
-    setThemeSettings((prev) => ({
-      ...prev,
-      hasCustomAudio: false,
-      customAudioName: "",
-    }));
-  }
-
   async function handleResetTheme() {
-    await Promise.all([clearThemeMedia("bgImage"), clearThemeMedia("audio")]);
+    await clearThemeMedia("bgImage");
     setCustomBgUrl(null);
-    setCustomAudioUrl(null);
     setThemeSettings(getDefaultThemeSettings());
   }
 
@@ -969,6 +932,7 @@ export default function App() {
                 logs={logs}
                 wishlist={wishlist}
                 onSelectVinyl={(v) => setSelectedVinylId(v.id)}
+                onSpinVinyl={(v) => void handleSpinVinyl(v)}
                 onUpdateGenres={handleBatchUpdateGenres}
               />
             )}
@@ -999,8 +963,6 @@ export default function App() {
                 onUpdateTheme={handleUpdateTheme}
                 onImportBgImage={handleImportBgImage}
                 onClearBgImage={handleClearBgImage}
-                onImportAudio={handleImportAudio}
-                onClearAudio={handleClearAudio}
                 onResetTheme={handleResetTheme}
               />
             )}

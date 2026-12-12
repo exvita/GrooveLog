@@ -1,5 +1,17 @@
-import { BarChart3, Check, ChevronDown, Clock, Disc3, GitMerge, Pencil, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import {
+  BarChart3,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Disc3,
+  GitMerge,
+  Pencil,
+  Play,
+  Shuffle,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { normalizeArtistKey } from "../lib/db";
 import { DEFAULT_DISC_COLOR_ID, getDiscColorPreset } from "../lib/discColors";
@@ -11,6 +23,7 @@ interface StatsViewProps {
   logs: ListeningLog[];
   wishlist: WishlistItem[];
   onSelectVinyl: (vinyl: VinylRecord) => void;
+  onSpinVinyl?: (vinyl: VinylRecord) => void;
   onUpdateGenres: (sourceGenres: string[], targetGenre: string) => Promise<number>;
 }
 
@@ -19,6 +32,7 @@ export function StatsView({
   logs,
   wishlist,
   onSelectVinyl,
+  onSpinVinyl,
   onUpdateGenres,
 }: StatsViewProps) {
   const [renamingGenre, setRenamingGenre] = useState<string | null>(null);
@@ -28,6 +42,39 @@ export function StatsView({
   const [mergeTargetName, setMergeTargetName] = useState("");
   const [isUpdatingGenres, setIsUpdatingGenres] = useState(false);
   const [expandedColorId, setExpandedColorId] = useState<string | null>(null);
+  const [pickedVinylId, setPickedVinylId] = useState<string | null>(() => {
+    if (vinyls.length === 0) return null;
+    return vinyls[Math.floor(Math.random() * vinyls.length)].id;
+  });
+
+  useEffect(() => {
+    if (vinyls.length === 0) {
+      if (pickedVinylId !== null) setPickedVinylId(null);
+      return;
+    }
+    if (!pickedVinylId || !vinyls.some((v) => v.id === pickedVinylId)) {
+      const next = vinyls[Math.floor(Math.random() * vinyls.length)];
+      setPickedVinylId(next.id);
+    }
+  }, [vinyls, pickedVinylId]);
+
+  const pickedVinyl = useMemo(() => {
+    if (vinyls.length === 0) return null;
+    return vinyls.find((v) => v.id === pickedVinylId) || vinyls[0];
+  }, [vinyls, pickedVinylId]);
+
+  function handleRollRandomVinyl() {
+    if (vinyls.length === 0) return;
+    if (vinyls.length === 1) {
+      setPickedVinylId(vinyls[0].id);
+      return;
+    }
+    const candidates = pickedVinyl
+      ? vinyls.filter((v) => v.id !== pickedVinyl.id)
+      : vinyls;
+    const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    if (chosen) setPickedVinylId(chosen.id);
+  }
 
   const totalSpins = useMemo(
     () => vinyls.reduce((sum, v) => sum + (v.playCount || 0), 0),
@@ -203,6 +250,77 @@ export function StatsView({
           记录黑胶转盘上的每一次转动、流派分布与盘面色彩档案
         </p>
       </div>
+
+      {/* Local Zero-AI Random Vinyl Picker */}
+      {pickedVinyl && (
+        <div className="bg-white border border-[#E2E5EA] rounded-2xl p-4 md:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => onSelectVinyl(pickedVinyl)}
+            className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer group"
+          >
+            <div className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] shrink-0">
+              <CoverImage
+                src={pickedVinyl.coverImage}
+                alt={pickedVinyl.title}
+                title={pickedVinyl.title}
+                compact
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#2557D6]">
+                <Disc3 className="w-3.5 h-3.5 shrink-0" />
+                <span>随机挑一张碟 · 本地手气推歌</span>
+              </div>
+              <h2 className="font-display text-base md:text-lg font-bold text-[#111318] group-hover:text-[#2557D6] truncate mt-0.5 transition-colors">
+                {pickedVinyl.title}
+              </h2>
+              <p className="text-xs text-[#5B6270] truncate mt-0.5 tabular-nums">
+                {[
+                  pickedVinyl.artist,
+                  pickedVinyl.genre,
+                  pickedVinyl.year,
+                  `已听 ${pickedVinyl.playCount || 0} 次`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+            <button
+              type="button"
+              onClick={handleRollRandomVinyl}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Shuffle className="w-3.5 h-3.5 text-[#2557D6]" />
+              <span>换一张</span>
+            </button>
+
+            {onSpinVinyl && (
+              <button
+                type="button"
+                onClick={() => onSpinVinyl(pickedVinyl)}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>聆听 +1</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onSelectVinyl(pickedVinyl)}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#111318] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              <span>详情</span>
+              <ChevronRight className="w-3.5 h-3.5 text-[#8D95A5]" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 4-Column Tabular KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 md:gap-4">

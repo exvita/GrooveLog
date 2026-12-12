@@ -1,6 +1,8 @@
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bookmark,
   BookmarkCheck,
   Camera,
@@ -10,18 +12,23 @@ import {
   Download,
   ImagePlus,
   Layers,
+  Link2,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { apiFetch } from "../lib/apiClient";
 import {
   createId,
+  extractVolumeOrPartToken,
   isAlbumTitleMatch,
+  isSeriesNameMatch,
   isVariousArtists,
   normalizeSeriesKey,
 } from "../lib/db";
@@ -70,6 +77,8 @@ interface SeriesCatalogViewProps {
 }
 
 type TableFilter = "all" | "owned" | "missing";
+type SeriesSortBy = "title" | "addedAt" | "playCount";
+type SeriesSortOrder = "asc" | "desc";
 
 export function isCompilationVinyl(v: VinylRecord): boolean {
   return Boolean(v.isCompilation || v.seriesName?.trim() || isVariousArtists(v.artist));
@@ -89,10 +98,7 @@ export function isSeriesProfileValid(
 }
 
 function extractVolumeIndexToken(text: string): string | null {
-  const m = text.match(/(?:vol(?:ume)?\.?|part|pt\.?|no\.?|第)\s*0*(\d+)/i);
-  if (m?.[1]) return m[1];
-  const trailing = text.match(/\b(\d{1,2})\b(?:\s*[:\-–]|$)/);
-  return trailing?.[1] ?? null;
+  return extractVolumeOrPartToken(text);
 }
 
 function isVolumeMatch(
@@ -100,12 +106,14 @@ function isVolumeMatch(
   vol: SeriesVolumeItem,
   seriesName: string
 ): boolean {
+  if (vinyl.seriesName && !isSeriesNameMatch(vinyl.seriesName, seriesName)) {
+    return false;
+  }
+
   if (isAlbumTitleMatch(vinyl.title, vol.title)) return true;
 
   const vinylSeriesMatch =
-    (vinyl.seriesName &&
-      (normalizeSeriesKey(vinyl.seriesName) === normalizeSeriesKey(seriesName) ||
-        isAlbumTitleMatch(vinyl.seriesName, seriesName))) ||
+    (vinyl.seriesName && isSeriesNameMatch(vinyl.seriesName, seriesName)) ||
     isAlbumTitleMatch(vinyl.title, seriesName);
 
   if (!vinylSeriesMatch) return false;
@@ -114,6 +122,129 @@ function isVolumeMatch(
   const volToken =
     extractVolumeIndexToken(vol.volumeNumber) || extractVolumeIndexToken(vol.title);
   return Boolean(vToken && volToken && vToken === volToken);
+}
+
+export interface ReconciledSeriesRow {
+  volume: SeriesVolumeItem;
+  matchedVinyl?: VinylRecord;
+  isAutoMatched: boolean;
+  isOwned: boolean;
+}
+
+export function reconcileSeriesWithVinyls(
+  profile: SeriesProfile,
+  allVinyls: VinylRecord[]
+): {
+  profile: SeriesProfile;
+  rows: ReconciledSeriesRow[];
+  ownedCount: number;
+  totalCount: number;
+  seriesVinyls: VinylRecord[];
+  addedVolumes: boolean;
+} {
+  const seriesVinyls = allVinyls.filter(
+    (v) =>
+      (v.seriesName && isSeriesNameMatch(v.seriesName, profile.seriesName)) ||
+      ((!v.seriesName || isSeriesNameMatch(v.seriesName, profile.seriesName)) &&
+        profile.volumes.some((vol) => isVolumeMatch(v, vol, profile.seriesName)))
+  );
+
+  const usedVinylIds = new Set<string>();
+  const matchedByVolId = new Map<string, VinylRecord>();
+
+  // Pass 1: exact title + volume/part token parity
+  for (const vol of profile.volumes) {
+    const volToken = extractVolumeIndexToken(vol.title) || extractVolumeIndexToken(vol.volumeNumber);
+    const match = seriesVinyls.find((v) => {
+      if (usedVinylIds.has(v.id)) return false;
+      if (!isAlbumTitleMatch(v.title, vol.title)) return false;
+      const vToken = extractVolumeIndexToken(v.title);
+      return (vToken || null) === (volToken || null);
+    });
+    if (match) {
+      usedVinylIds.add(match.id);
+      matchedByVolId.set(vol.id, match);
+    }
+  }
+
+  // Pass 2: title match where one side may omit the volume token
+  for (const vol of profile.volumes) {
+    if (matchedByVolId.has(vol.id)) continue;
+    const match = seriesVinyls.find(
+      (v) => !usedVinylIds.has(v.id) && isAlbumTitleMatch(v.title, vol.title)
+    );
+    if (match) {
+      usedVinylIds.add(match.id);
+      matchedByVolId.set(vol.id, match);
+    }
+  }
+
+  // Pass 3: series match + explicit volume token fallback
+  for (const vol of profile.volumes) {
+    if (matchedByVolId.has(vol.id)) continue;
+    const match = seriesVinyls.find(
+      (v) => !usedVinylIds.has(v.id) && isVolumeMatch(v, vol, profile.seriesName)
+    );
+    if (match) {
+      usedVinylIds.add(match.id);
+      matchedByVolId.set(vol.id, match);
+    }
+  }
+
+  // Reconcile any extra owned records in this series not returned by external search
+  const unmatchedOwned = seriesVinyls.filter((v) => !usedVinylIds.has(v.id));
+  const nextVolumes = [...profile.volumes];
+
+  for (const v of unmatchedOwned) {
+    const token = extractVolumeIndexToken(v.title);
+    const newVol: SeriesVolumeItem = {
+      id: createId("vol"),
+      volumeNumber: token ? `Vol. ${token}` : `补充卷 ${nextVolumes.length + 1}`,
+      title: v.title,
+      year: v.year || "",
+      subtitle: !isVariousArtists(v.artist) ? v.artist : v.label || "",
+      highlights:
+        v.notes ||
+        [v.genre, v.label].filter(Boolean).join(" · ") ||
+        "已根据本地实收唱片自动补全至系列清单",
+      manualOwned: false,
+      excludedAutoMatch: false,
+    };
+    nextVolumes.push(newVol);
+    usedVinylIds.add(v.id);
+    matchedByVolId.set(newVol.id, v);
+  }
+
+  const nextProfile: SeriesProfile =
+    unmatchedOwned.length > 0
+      ? {
+          ...profile,
+          volumes: nextVolumes,
+          updatedAt: Date.now(),
+        }
+      : profile;
+
+  const rows: ReconciledSeriesRow[] = nextVolumes.map((volume) => {
+    const matchedVinyl = matchedByVolId.get(volume.id);
+    const isAutoMatched = Boolean(matchedVinyl && !volume.excludedAutoMatch);
+    const isOwned = Boolean(isAutoMatched || volume.manualOwned);
+    return {
+      volume,
+      matchedVinyl,
+      isAutoMatched,
+      isOwned,
+    };
+  });
+
+  const ownedCount = rows.filter((r) => r.isOwned).length;
+  return {
+    profile: nextProfile,
+    rows,
+    ownedCount,
+    totalCount: rows.length,
+    seriesVinyls,
+    addedVolumes: unmatchedOwned.length > 0,
+  };
 }
 
 export function SeriesCatalogView({
@@ -136,6 +267,8 @@ export function SeriesCatalogView({
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [tableFilter, setTableFilter] = useState<TableFilter>("all");
+  const [sortBy, setSortBy] = useState<SeriesSortBy>("title");
+  const [sortOrder, setSortOrder] = useState<SeriesSortOrder>("asc");
   const [batchProgress, setBatchProgress] = useState<{
     done: number;
     total: number;
@@ -151,6 +284,10 @@ export function SeriesCatalogView({
   const [newVolHighlights, setNewVolHighlights] = useState("");
   const [newVolOwned, setNewVolOwned] = useState(false);
   const [copyVolKey, setCopyVolKey] = useState("");
+  const [isLinkingShelf, setIsLinkingShelf] = useState(false);
+  const [shelfLinkSearch, setShelfLinkSearch] = useState("");
+  const [isEditingTotalVols, setIsEditingTotalVols] = useState(false);
+  const [totalVolsDraft, setTotalVolsDraft] = useState("");
 
   const coverUploadRef = useRef<HTMLInputElement>(null);
 
@@ -169,6 +306,7 @@ export function SeriesCatalogView({
       const byName = cachedSeries.find(
         (s) =>
           s.seriesKey === key ||
+          isSeriesNameMatch(s.seriesName, nameCandidate) ||
           isAlbumTitleMatch(s.seriesName, nameCandidate)
       );
       if (byName) return byName;
@@ -184,7 +322,7 @@ export function SeriesCatalogView({
     return undefined;
   }
 
-  // Group compilation vinyls & cached series into a unified directory
+  // Group vinyls & cached series into a unified directory using reconciled counts
   const seriesDirectory = useMemo(() => {
     interface DirectoryEntry {
       key: string;
@@ -195,12 +333,50 @@ export function SeriesCatalogView({
       totalSpins: number;
       covers: string[];
       cached?: SeriesProfile;
+      reconciledOwnedCount: number;
+      reconciledTotalCount: number;
     }
 
     const map = new Map<string, DirectoryEntry>();
 
+    for (const s of cachedSeries) {
+      const reconciled = reconcileSeriesWithVinyls(s, vinyls);
+      const ownedCovers = reconciled.seriesVinyls
+        .map((v) => v.coverImage)
+        .filter((c): c is string => Boolean(c))
+        .slice(0, 3);
+      const totalSpins = reconciled.seriesVinyls.reduce(
+        (acc, v) => acc + (v.playCount || 0),
+        0
+      );
+      const resolvedTotal =
+        s.customTotalVolumes && s.customTotalVolumes > 0
+          ? Math.floor(s.customTotalVolumes)
+          : reconciled.totalCount;
+      map.set(s.seriesKey, {
+        key: s.seriesKey,
+        seriesName: s.seriesName,
+        sampleAlbumTitle: reconciled.seriesVinyls[0]?.title || s.volumes[0]?.title,
+        sampleVinylId: reconciled.seriesVinyls[0]?.id,
+        ownedVinyls: reconciled.seriesVinyls,
+        totalSpins,
+        covers: ownedCovers,
+        cached: s,
+        reconciledOwnedCount: reconciled.ownedCount,
+        reconciledTotalCount: resolvedTotal,
+      });
+    }
+
+    const assignedVinylIds = new Set<string>();
+    for (const entry of map.values()) {
+      for (const v of entry.ownedVinyls) {
+        assignedVinylIds.add(v.id);
+      }
+    }
+
     for (const v of compilationVinyls) {
-      // Match to existing cached series by seriesName or volume title
+      if (assignedVinylIds.has(v.id)) continue;
+
       const matchedCached = findCachedSeries({
         seriesName: v.seriesName || "",
         albumTitle: v.title,
@@ -217,32 +393,38 @@ export function SeriesCatalogView({
         if (v.coverImage && existing.covers.length < 3) {
           existing.covers.push(v.coverImage);
         }
-        if (!existing.cached && matchedCached) {
-          existing.cached = matchedCached;
+        existing.reconciledOwnedCount = existing.ownedVinyls.length;
+        if (existing.cached) {
+          const customTotal =
+            existing.cached.customTotalVolumes && existing.cached.customTotalVolumes > 0
+              ? Math.floor(existing.cached.customTotalVolumes)
+              : 0;
+          existing.reconciledTotalCount =
+            customTotal > 0
+              ? customTotal
+              : Math.max(existing.reconciledTotalCount, existing.ownedVinyls.length);
         }
       } else {
+        const customTotal =
+          matchedCached?.customTotalVolumes && matchedCached.customTotalVolumes > 0
+            ? Math.floor(matchedCached.customTotalVolumes)
+            : 0;
         map.set(key, {
           key,
-          seriesName: v.seriesName?.trim() || matchedCached?.seriesName || v.title,
+          seriesName: resolvedName,
           sampleAlbumTitle: v.title,
           sampleVinylId: v.id,
           ownedVinyls: [v],
           totalSpins: v.playCount || 0,
           covers: v.coverImage ? [v.coverImage] : [],
           cached: matchedCached,
-        });
-      }
-    }
-
-    for (const s of cachedSeries) {
-      if (!map.has(s.seriesKey)) {
-        map.set(s.seriesKey, {
-          key: s.seriesKey,
-          seriesName: s.seriesName,
-          ownedVinyls: [],
-          totalSpins: 0,
-          covers: [],
-          cached: s,
+          reconciledOwnedCount: 1,
+          reconciledTotalCount:
+            customTotal > 0
+              ? customTotal
+              : matchedCached
+              ? matchedCached.volumes.length
+              : 0,
         });
       }
     }
@@ -250,9 +432,11 @@ export function SeriesCatalogView({
     return Array.from(map.values())
       .filter((entry) => entry.cached || !hiddenSeriesKeys.includes(entry.key))
       .sort(
-        (a, b) => b.ownedVinyls.length - a.ownedVinyls.length || b.totalSpins - a.totalSpins
+        (a, b) =>
+          b.reconciledOwnedCount - a.reconciledOwnedCount ||
+          b.totalSpins - a.totalSpins
       );
-  }, [compilationVinyls, cachedSeries, hiddenSeriesKeys]);
+  }, [vinyls, compilationVinyls, cachedSeries, hiddenSeriesKeys]);
 
   const filteredDirectory = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
@@ -284,11 +468,10 @@ export function SeriesCatalogView({
   const activeCoverImage = useMemo(() => {
     if (selectedSeriesTarget?.coverImage) return selectedSeriesTarget.coverImage;
     if (activeProfile) {
-      const owned = compilationVinyls.find(
+      const owned = vinyls.find(
         (v) =>
           v.coverImage &&
-          ((v.seriesName &&
-            normalizeSeriesKey(v.seriesName) === activeProfile.seriesKey) ||
+          ((v.seriesName && isSeriesNameMatch(v.seriesName, activeProfile.seriesName)) ||
             activeProfile.volumes.some((vol) =>
               isVolumeMatch(v, vol, activeProfile.seriesName)
             ))
@@ -296,13 +479,19 @@ export function SeriesCatalogView({
       if (owned?.coverImage) return owned.coverImage;
     }
     return "";
-  }, [selectedSeriesTarget, activeProfile, compilationVinyls]);
+  }, [selectedSeriesTarget, activeProfile, vinyls]);
 
   useEffect(() => {
     setTableFilter("all");
+    setSortBy("title");
+    setSortOrder("asc");
     setFetchError(null);
     setIsAddingVol(false);
+    setIsLinkingShelf(false);
+    setShelfLinkSearch("");
     setCopyVolKey("");
+    setIsEditingTotalVols(false);
+    setTotalVolsDraft("");
     if (!selectedSeriesTarget) return;
     if (!activeProfile) {
       void fetchSeriesProfile(selectedSeriesTarget, Boolean(rawCachedSeries));
@@ -314,6 +503,18 @@ export function SeriesCatalogView({
     selectedSeriesTarget?.vinylId,
   ]);
 
+  // Automatically reconcile cached series volumes when local shelf has more owned records
+  // than the cached volume list (e.g. external AI search returned 5 vols while user owns 7).
+  const activeReconciled = useMemo(() => {
+    if (!activeProfile) return null;
+    return reconcileSeriesWithVinyls(activeProfile, vinyls);
+  }, [activeProfile, vinyls]);
+
+  useEffect(() => {
+    if (!activeReconciled || !activeReconciled.addedVolumes) return;
+    void onSaveSeriesProfile(activeReconciled.profile);
+  }, [activeReconciled, onSaveSeriesProfile]);
+
   async function fetchSeriesProfile(
     target: SeriesTarget,
     forceRefresh = false
@@ -322,12 +523,12 @@ export function SeriesCatalogView({
     setFetchError(null);
     try {
       const candidateSeriesName = target.seriesName.trim();
-      const relatedVinyls = compilationVinyls.filter((v) => {
+      const relatedVinyls = vinyls.filter((v) => {
         if (target.vinylId && v.id === target.vinylId) return true;
         if (
           candidateSeriesName &&
           v.seriesName &&
-          normalizeSeriesKey(v.seriesName) === normalizeSeriesKey(candidateSeriesName)
+          isSeriesNameMatch(v.seriesName, candidateSeriesName)
         ) {
           return true;
         }
@@ -378,7 +579,7 @@ export function SeriesCatalogView({
         }
       }
 
-      const profile: SeriesProfile = {
+      const baseProfile: SeriesProfile = {
         seriesKey,
         seriesName: resolvedSeriesName,
         curatorOrLabel: payload.curatorOrLabel || "",
@@ -399,8 +600,12 @@ export function SeriesCatalogView({
               };
             })
           : [],
+        customTotalVolumes:
+          forceRefresh && rawCachedSeries ? rawCachedSeries.customTotalVolumes : undefined,
         updatedAt: Date.now(),
       };
+
+      const profile = reconcileSeriesWithVinyls(baseProfile, vinyls).profile;
 
       if (!isSeriesProfileValid(profile)) {
         throw new Error("生成的系列收集表格不完整，请点击重新识图刷新。");
@@ -460,7 +665,7 @@ export function SeriesCatalogView({
           const resolvedName = String(
             payload.seriesName || entry.seriesName
           ).trim();
-          const profile: SeriesProfile = {
+          const baseProfile: SeriesProfile = {
             seriesKey: normalizeSeriesKey(resolvedName),
             seriesName: resolvedName,
             curatorOrLabel: payload.curatorOrLabel || "",
@@ -479,6 +684,7 @@ export function SeriesCatalogView({
               : [],
             updatedAt: Date.now(),
           };
+          const profile = reconcileSeriesWithVinyls(baseProfile, vinyls).profile;
           if (isSeriesProfileValid(profile)) {
             await onSaveSeriesProfile(profile);
             for (const v of entry.ownedVinyls) {
@@ -610,25 +816,52 @@ export function SeriesCatalogView({
     }
   }
 
-  // Enrich volumes with local shelf matching
+  // Enrich volumes with 1-to-1 reconciled local shelf matching, preserving shelf title edits (e.g. "7010 ...")
   const tableRows = useMemo(() => {
-    if (!activeProfile) return [];
-    return activeProfile.volumes.map((vol) => {
-      const matchedVinyl = vinyls.find((v) =>
-        isVolumeMatch(v, vol, activeProfile.seriesName)
+    if (!activeProfile || !activeReconciled) return [];
+    return activeReconciled.rows.map((r) => {
+      const displayTitle = r.matchedVinyl?.title?.trim() || r.volume.title;
+      const inWishlist = wishlist.some(
+        (w) =>
+          isAlbumTitleMatch(w.title, r.volume.title) ||
+          isAlbumTitleMatch(w.title, displayTitle)
       );
-      const isAutoMatched = Boolean(matchedVinyl && !vol.excludedAutoMatch);
-      const isOwned = Boolean(isAutoMatched || vol.manualOwned);
-      const inWishlist = wishlist.some((w) => isAlbumTitleMatch(w.title, vol.title));
       return {
-        ...vol,
-        matchedVinyl,
-        isAutoMatched,
-        isOwned,
+        ...r.volume,
+        displayTitle,
+        matchedVinyl: r.matchedVinyl,
+        isAutoMatched: r.isAutoMatched,
+        isOwned: r.isOwned,
         inWishlist,
       };
     });
-  }, [activeProfile, vinyls, wishlist]);
+  }, [activeProfile, activeReconciled, wishlist]);
+
+  const unlinkedShelfCandidates = useMemo(() => {
+    if (!activeProfile || !activeReconciled) return [];
+    const linkedIds = new Set(activeReconciled.seriesVinyls.map((v) => v.id));
+    const q = shelfLinkSearch.trim().toLowerCase();
+    const curatorLower = (activeProfile.curatorOrLabel || "").toLowerCase();
+    return vinyls
+      .filter((v) => !linkedIds.has(v.id))
+      .filter((v) => {
+        if (!q) return true;
+        return (
+          v.title.toLowerCase().includes(q) ||
+          v.artist.toLowerCase().includes(q) ||
+          (v.label || "").toLowerCase().includes(q) ||
+          (v.seriesName || "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aLabelBoost =
+          curatorLower && a.label && curatorLower.includes(a.label.toLowerCase()) ? 1 : 0;
+        const bLabelBoost =
+          curatorLower && b.label && curatorLower.includes(b.label.toLowerCase()) ? 1 : 0;
+        if (aLabelBoost !== bLabelBoost) return bLabelBoost - aLabelBoost;
+        return b.createdAt - a.createdAt;
+      });
+  }, [activeProfile, activeReconciled, vinyls, shelfLinkSearch]);
 
   const copyableVolumeTemplates = useMemo(() => {
     const sameSeriesVols = (activeProfile?.volumes || []).map((v, idx) => ({
@@ -704,14 +937,74 @@ export function SeriesCatalogView({
 
   const ownedCount = tableRows.filter((r) => r.isOwned).length;
   const totalCount = tableRows.length;
+  const displayTotalCount =
+    activeProfile?.customTotalVolumes && activeProfile.customTotalVolumes > 0
+      ? Math.floor(activeProfile.customTotalVolumes)
+      : totalCount;
   const progressPercent =
-    totalCount > 0 ? Math.round((ownedCount / totalCount) * 100) : 0;
+    displayTotalCount > 0
+      ? Math.min(100, Math.round((ownedCount / displayTotalCount) * 100))
+      : 0;
+
+  async function handleSaveTotalVolumes(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProfile) return;
+    const parsed = Math.floor(Number(totalVolsDraft.trim()));
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    await onSaveSeriesProfile({
+      ...activeProfile,
+      customTotalVolumes: Math.min(9999, parsed),
+      updatedAt: Date.now(),
+    });
+    setIsEditingTotalVols(false);
+  }
+
+  async function handleResetTotalVolumes() {
+    if (!activeProfile) return;
+    const { customTotalVolumes: _removed, ...rest } = activeProfile;
+    await onSaveSeriesProfile({
+      ...rest,
+      updatedAt: Date.now(),
+    });
+    setIsEditingTotalVols(false);
+    setTotalVolsDraft("");
+  }
 
   const visibleRows = useMemo(() => {
-    if (tableFilter === "owned") return tableRows.filter((r) => r.isOwned);
-    if (tableFilter === "missing") return tableRows.filter((r) => !r.isOwned);
-    return tableRows;
-  }, [tableRows, tableFilter]);
+    const filtered =
+      tableFilter === "owned"
+        ? tableRows.filter((r) => r.isOwned)
+        : tableFilter === "missing"
+          ? tableRows.filter((r) => !r.isOwned)
+          : tableRows;
+
+    const dir = sortOrder === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === "addedAt") {
+        const aTime = a.matchedVinyl?.createdAt;
+        const bTime = b.matchedVinyl?.createdAt;
+        if (aTime !== undefined && bTime !== undefined && aTime !== bTime) {
+          return (aTime - bTime) * dir;
+        }
+        if (aTime !== undefined && bTime === undefined) return -1;
+        if (aTime === undefined && bTime !== undefined) return 1;
+      } else if (sortBy === "playCount") {
+        const aPlays = a.matchedVinyl ? a.matchedVinyl.playCount || 0 : undefined;
+        const bPlays = b.matchedVinyl ? b.matchedVinyl.playCount || 0 : undefined;
+        if (aPlays !== undefined && bPlays !== undefined && aPlays !== bPlays) {
+          return (aPlays - bPlays) * dir;
+        }
+        if (aPlays !== undefined && bPlays === undefined) return -1;
+        if (aPlays === undefined && bPlays !== undefined) return 1;
+      }
+      return (
+        a.displayTitle.localeCompare(b.displayTitle, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        }) * dir
+      );
+    });
+  }, [tableRows, tableFilter, sortBy, sortOrder]);
 
   // Mode B: Series Detail & Collection Table
   if (selectedSeriesTarget) {
@@ -720,17 +1013,8 @@ export function SeriesCatalogView({
       selectedSeriesTarget.albumTitle ||
       "上传封面合辑";
 
-    const activeRelatedVinylIds = activeProfile
-      ? compilationVinyls
-          .filter(
-            (v) =>
-              (v.seriesName &&
-                normalizeSeriesKey(v.seriesName) === activeProfile.seriesKey) ||
-              activeProfile.volumes.some((vol) =>
-                isVolumeMatch(v, vol, activeProfile.seriesName)
-              )
-          )
-          .map((v) => v.id)
+    const activeRelatedVinylIds = activeReconciled
+      ? activeReconciled.seriesVinyls.map((v) => v.id)
       : selectedSeriesTarget.vinylId
         ? [selectedSeriesTarget.vinylId]
         : [];
@@ -909,13 +1193,71 @@ export function SeriesCatalogView({
                 </div>
               </div>
 
-              <div className="w-full lg:w-80 shrink-0 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA]">
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="font-medium text-[#5B6270]">全系列集齐进度</span>
-                  <span className="font-mono font-semibold tabular-nums text-[#111318]">
-                    已收录 {ownedCount} / {totalCount} 卷（{progressPercent}%）
+              <div className="w-full lg:w-80 shrink-0 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#5B6270] shrink-0">
+                    全系列集齐进度
                   </span>
+                  <div className="font-mono font-semibold tabular-nums text-[#111318] flex items-center gap-1 min-w-0">
+                    <span>已收录 {ownedCount} /</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTotalVolsDraft(String(displayTotalCount));
+                        setIsEditingTotalVols((prev) => !prev);
+                      }}
+                      title="点击修改系列总卷数"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#E2E5EA] bg-white hover:border-[#2557D6] text-[#2557D6] transition-colors cursor-pointer"
+                    >
+                      <span>{displayTotalCount}</span>
+                      <Pencil className="w-3 h-3 shrink-0" />
+                    </button>
+                    <span>卷（{progressPercent}%）</span>
+                  </div>
                 </div>
+
+                {isEditingTotalVols && (
+                  <form
+                    onSubmit={(e) => void handleSaveTotalVolumes(e)}
+                    className="flex items-center gap-1.5 pt-0.5"
+                  >
+                    <input
+                      type="number"
+                      min={1}
+                      max={9999}
+                      inputMode="numeric"
+                      value={totalVolsDraft}
+                      onChange={(e) => setTotalVolsDraft(e.target.value)}
+                      placeholder="总卷数"
+                      aria-label="修改系列总卷数"
+                      className="w-20 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-mono tabular-nums text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                    <button
+                      type="submit"
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium cursor-pointer shrink-0"
+                    >
+                      确定
+                    </button>
+                    {activeProfile.customTotalVolumes ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleResetTotalVolumes()}
+                        className="min-h-[34px] px-2 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[11px] font-medium text-[#5B6270] cursor-pointer shrink-0"
+                      >
+                        自动({totalCount})
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingTotalVols(false)}
+                      aria-label="取消修改总卷数"
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#111318] cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                )}
+
                 <div className="h-2 w-full rounded-full bg-[#E2E5EA] overflow-hidden">
                   <div
                     className="h-full bg-[#2557D6] transition-all duration-300"
@@ -953,7 +1295,22 @@ export function SeriesCatalogView({
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => setIsAddingVol((v) => !v)}
+                      onClick={() => {
+                        setIsLinkingShelf((v) => !v);
+                        setIsAddingVol(false);
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5 text-[#2557D6]" />
+                      <span>{isLinkingShelf ? "收起关联" : "从藏品架关联"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAddingVol((v) => !v);
+                        setIsLinkingShelf(false);
+                      }}
                       className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#2557D6] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#2557D6] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -997,6 +1354,133 @@ export function SeriesCatalogView({
                     </div>
                   </div>
                 </div>
+
+                {/* Sort Controls (single row on both mobile and desktop) */}
+                <div className="flex items-center justify-between gap-2 flex-nowrap">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-xs text-[#5B6270] shrink-0 hidden sm:inline">
+                      排序：
+                    </span>
+                    <div className="flex items-center gap-0.5 sm:gap-1 p-1 bg-[#EBEDF0] rounded-lg min-w-0">
+                      {(
+                        [
+                          { key: "title", label: "名称字母" },
+                          { key: "addedAt", label: "加入时间" },
+                          { key: "playCount", label: "听歌次数" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => {
+                            if (sortBy === opt.key) {
+                              setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"));
+                            } else {
+                              setSortBy(opt.key);
+                              setSortOrder(opt.key === "title" ? "asc" : "desc");
+                            }
+                          }}
+                          className={`min-h-[32px] px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md whitespace-nowrap cursor-pointer ${
+                            sortBy === opt.key
+                              ? "bg-white text-[#111318] shadow-xs"
+                              : "text-[#5B6270]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
+                    }
+                    aria-label={
+                      sortOrder === "asc" ? "当前升序，点击切换为降序" : "当前降序，点击切换为升序"
+                    }
+                    className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-[11px] sm:text-xs font-medium text-[#111318] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {sortOrder === "asc" ? (
+                      <>
+                        <ArrowUp className="w-3.5 h-3.5 text-[#2557D6]" />
+                        <span>升序</span>
+                      </>
+                    ) : (
+                      <>
+                        <ArrowDown className="w-3.5 h-3.5 text-[#2557D6]" />
+                        <span>降序</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {isLinkingShelf && (
+                  <div className="mt-1 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-semibold text-[#111318] inline-flex items-center gap-1.5">
+                          <Link2 className="w-3.5 h-3.5 text-[#2557D6]" />
+                          <span>将藏品架上的其他唱片归入「{activeProfile.seriesName}」</span>
+                        </span>
+                        <p className="text-[11px] text-[#5B6270] mt-0.5">
+                          若某张同系列唱片标注为个人作曲家或未填系列名，可点击「归入本系列」自动纳入统计与清单
+                        </p>
+                      </div>
+                      <input
+                        type="search"
+                        value={shelfLinkSearch}
+                        onChange={(e) => setShelfLinkSearch(e.target.value)}
+                        placeholder="搜索唱片名、艺人或厂牌..."
+                        className="w-full sm:w-56 min-h-[36px] px-3 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs text-[#111318]"
+                      />
+                    </div>
+
+                    {unlinkedShelfCandidates.length === 0 ? (
+                      <p className="text-xs text-[#5B6270] py-2">
+                        没有找到更多可关联的本地唱片。
+                      </p>
+                    ) : (
+                      <ul className="max-h-60 overflow-y-auto divide-y divide-[#E2E5EA] rounded-lg border border-[#E2E5EA] bg-white">
+                        {unlinkedShelfCandidates.slice(0, 20).map((cand) => (
+                          <li
+                            key={cand.id}
+                            className="px-3 py-2 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0">
+                                <CoverImage
+                                  src={cand.coverImage}
+                                  alt={cand.title}
+                                  title={cand.title}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-[#111318] truncate">
+                                  {cand.title}
+                                </p>
+                                <p className="text-[11px] text-[#5B6270] truncate">
+                                  {[cand.artist, cand.label, cand.year].filter(Boolean).join(" · ")}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onLinkVinylToSeries(cand.id, activeProfile.seriesName)
+                              }
+                              className="min-h-[32px] px-2.5 py-1 rounded-md bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium shrink-0 cursor-pointer"
+                            >
+                              归入本系列
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
 
                 {isAddingVol && (
                   <form
@@ -1149,214 +1633,180 @@ export function SeriesCatalogView({
                   当前筛选条件下暂无分卷记录。
                 </div>
               ) : (
-                <>
-                  {/* Desktop Table */}
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full border-collapse text-left">
-                      <thead>
-                        <tr className="border-b border-[#E2E5EA] bg-[#F6F7F8] text-xs font-medium text-[#5B6270]">
-                          <th className="py-3 pl-6 pr-3 w-14">收录</th>
-                          <th className="py-3 px-3 w-28">卷号</th>
-                          <th className="py-3 px-3 min-w-[210px]">专辑名称</th>
-                          <th className="py-3 px-3 w-20">年份</th>
-                          <th className="py-3 px-3">编选 / 主题与亮点</th>
-                          <th className="py-3 pl-3 pr-6 w-44 text-right">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#E2E5EA] text-sm">
-                        {visibleRows.map((row) => {
-                          const matched = row.matchedVinyl;
-                          return (
-                            <tr
-                              key={row.id}
-                              className={
-                                row.isOwned ? "bg-[#F9FAFB]" : "bg-white hover:bg-[#F6F7F8]/60"
-                              }
+                <ul className="divide-y divide-[#E2E5EA]">
+                  {visibleRows.map((row) => {
+                    const matched = row.matchedVinyl;
+                    const artistLabel =
+                      row.subtitle ||
+                      (matched && !isVariousArtists(matched.artist) ? matched.artist : "");
+                    const descParts = [artistLabel, row.highlights]
+                      .filter(Boolean)
+                      .filter((val, idx, arr) => arr.indexOf(val) === idx)
+                      .join(" · ");
+
+                    return (
+                      <li
+                        key={row.id}
+                        className={`px-4 py-3 md:px-6 transition-colors ${
+                          row.isOwned
+                            ? "bg-[#F9FAFB]"
+                            : "bg-white hover:bg-[#F6F7F8]/60"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleToggleOwnedState(row.id, Boolean(matched))
+                            }
+                            title={
+                              row.isOwned
+                                ? "点击取消勾选（标记为未收录）"
+                                : matched && row.excludedAutoMatch
+                                  ? "点击恢复自动匹配勾选"
+                                  : "点击勾选为已拥有"
+                            }
+                            aria-label={`${row.displayTitle} ${row.isOwned ? "已收录" : "未收录"}`}
+                            className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                              row.isOwned
+                                ? "bg-[#2557D6] border-[#2557D6] text-white hover:bg-[#1D46B3]"
+                                : "bg-white border-[#CBD5E1] hover:border-[#2557D6]"
+                            }`}
+                          >
+                            {row.isOwned && (
+                              <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                            )}
+                          </button>
+
+                          {matched ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectVinyl(matched)}
+                              className="w-10 h-10 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0 cursor-pointer"
                             >
-                              <td className="py-3.5 pl-6 pr-3 align-top">
-                                <button
-                                  type="button"
-                                  onClick={() => void handleToggleOwnedState(row.id, Boolean(matched))}
-                                  title={
-                                    row.isOwned
-                                      ? "点击取消勾选（标记为未收录）"
-                                      : matched && row.excludedAutoMatch
-                                        ? "点击恢复自动匹配勾选"
-                                        : "点击勾选为已拥有"
-                                  }
-                                  aria-label={`${row.title} ${row.isOwned ? "已收录" : "未收录"}`}
-                                  className={`w-6 h-6 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
-                                    row.isOwned
-                                      ? "bg-[#2557D6] border-[#2557D6] text-white hover:bg-[#1D46B3]"
-                                      : "bg-white border-[#CBD5E1] hover:border-[#2557D6]"
-                                  }`}
-                                >
-                                  {row.isOwned && (
-                                    <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                                  )}
-                                </button>
-                              </td>
+                              <CoverImage
+                                src={matched.coverImage}
+                                alt={row.displayTitle}
+                                compact
+                                className="w-full h-full object-cover"
+                              />
+                            </button>
+                          ) : (
+                            <div className="w-10 h-10 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0">
+                              <CoverImage
+                                src={undefined}
+                                alt={row.displayTitle}
+                                compact
+                                className="w-full h-full"
+                              />
+                            </div>
+                          )}
 
-                              <td className="py-3.5 px-3 align-top font-mono text-xs font-semibold tabular-nums text-[#2557D6] whitespace-nowrap">
-                                {row.volumeNumber}
-                              </td>
-
-                              <td className="py-3.5 px-3 align-top">
-                                <div className="flex items-start gap-2.5">
-                                  {matched && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onSelectVinyl(matched)}
-                                      className="w-10 h-10 rounded-md overflow-hidden border border-[#E2E5EA] shrink-0 cursor-pointer"
-                                    >
-                                      <CoverImage
-                                        src={matched.coverImage}
-                                        alt={matched.title}
-                                        title={matched.title}
-                                        className="w-full h-full object-cover"
-                                      />
-                                    </button>
-                                  )}
-                                  <div className="min-w-0">
-                                    {matched ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => onSelectVinyl(matched)}
-                                        className="font-semibold text-[#111318] hover:text-[#2557D6] hover:underline text-left cursor-pointer"
-                                      >
-                                        {row.title}
-                                      </button>
-                                    ) : (
-                                      <span className="font-semibold text-[#111318]">
-                                        {row.title}
-                                      </span>
-                                    )}
-                                    {row.isOwned ? (
-                                      <p className="text-xs font-medium text-[#15803D] mt-0.5 tabular-nums">
-                                        {row.isAutoMatched && matched
-                                          ? `✓ 藏品架 · 已听 ${matched.playCount} 次`
-                                          : "✓ 已手动标记拥有"}
-                                      </p>
-                                    ) : matched && row.excludedAutoMatch ? (
-                                      <p className="text-xs text-[#8D95A5] mt-0.5">
-                                        已手动取消勾选（点左侧方框可恢复）
-                                      </p>
-                                    ) : null}
-                                  </div>
-                                </div>
-                              </td>
-
-                              <td className="py-3.5 px-3 align-top font-mono text-xs tabular-nums text-[#5B6270] whitespace-nowrap">
-                                {row.year || "—"}
-                              </td>
-
-                              <td className="py-3.5 px-3 align-top">
-                                {row.subtitle && (
-                                  <p className="text-xs font-medium text-[#111318]">
-                                    {row.subtitle}
+                          <div className="min-w-0 flex-1">
+                            {/* Line 1: Single-line Title + Right-aligned Actions / Remove */}
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                              <div className="min-w-0 flex-1">
+                                {matched ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectVinyl(matched)}
+                                    title={row.displayTitle}
+                                    className="block w-full truncate text-left text-sm leading-5 font-semibold text-[#111318] hover:text-[#2557D6] hover:underline cursor-pointer"
+                                  >
+                                    {row.displayTitle}
+                                  </button>
+                                ) : (
+                                  <p
+                                    title={row.displayTitle}
+                                    className="truncate text-sm leading-5 font-semibold text-[#111318]"
+                                  >
+                                    {row.displayTitle}
                                   </p>
                                 )}
-                                <p className="text-xs text-[#5B6270] mt-0.5 leading-relaxed">
-                                  {row.highlights}
-                                </p>
-                              </td>
+                              </div>
 
-                              <td className="py-3.5 pl-3 pr-6 align-top text-right">
+                              <div className="shrink-0 flex items-center gap-1">
                                 {confirmDeleteVolId === row.id ? (
-                                  <div className="inline-flex flex-col items-end gap-1.5">
-                                    <span className="text-[11px] font-medium text-[#991B1B]">
-                                      移除此专辑？
-                                    </span>
-                                    <div className="inline-flex items-center gap-1">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteVolId(null)}
+                                      className="min-h-[28px] px-2 py-0.5 rounded border border-[#E2E5EA] bg-white text-[11px] text-[#111318] cursor-pointer"
+                                    >
+                                      取消
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleRemoveVolume(row.id)}
+                                      className="min-h-[28px] px-2 py-0.5 rounded bg-[#DC2626] text-white text-[11px] font-medium cursor-pointer"
+                                    >
+                                      移出
+                                    </button>
+                                    {matched && (
                                       <button
                                         type="button"
-                                        onClick={() => setConfirmDeleteVolId(null)}
-                                        className="min-h-[32px] px-2 py-1 rounded border border-[#E2E5EA] bg-white text-[11px] text-[#111318] cursor-pointer"
+                                        onClick={() =>
+                                          void handleRemoveVolume(row.id, matched.id, true)
+                                        }
+                                        className="min-h-[28px] px-2 py-0.5 rounded bg-[#991B1B] text-white text-[11px] font-medium cursor-pointer"
                                       >
-                                        取消
+                                        并删
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleRemoveVolume(row.id)}
-                                        className="min-h-[32px] px-2 py-1 rounded bg-[#DC2626] text-white text-[11px] font-medium cursor-pointer"
-                                      >
-                                        移出表格
-                                      </button>
-                                      {matched && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleRemoveVolume(row.id, matched.id, true)
-                                          }
-                                          className="min-h-[32px] px-2 py-1 rounded bg-[#991B1B] text-white text-[11px] font-medium cursor-pointer"
-                                        >
-                                          并删唱片
-                                        </button>
-                                      )}
-                                    </div>
+                                    )}
                                   </div>
                                 ) : (
-                                  <div className="inline-flex items-center justify-end gap-1.5">
-                                    {matched ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => onSelectVinyl(matched)}
-                                        className="min-h-[36px] px-3 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] cursor-pointer whitespace-nowrap"
-                                      >
-                                        查看唱片
-                                      </button>
-                                    ) : !row.isOwned ? (
+                                  <>
+                                    {!row.isOwned && (
                                       <>
                                         <button
                                           type="button"
                                           disabled={row.inWishlist}
                                           onClick={() =>
                                             void onAddToWishlist({
-                                              title: row.title,
+                                              title: row.displayTitle,
                                               artist: "Various Artists",
                                               year: row.year,
-                                              genre: activeProfile.eraAndStyle || "Compilation",
+                                              genre:
+                                                activeProfile.eraAndStyle || "Compilation",
                                               label: activeProfile.curatorOrLabel,
                                               reason: `${activeProfile.seriesName} · ${row.highlights}`,
                                             })
                                           }
-                                          className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                                          className={`min-h-[28px] px-2 py-0.5 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                                             row.inWishlist
                                               ? "bg-[#F6F7F8] border-[#E2E5EA] text-[#5B6270] cursor-default"
                                               : "bg-white border-[#E2E5EA] hover:bg-[#F6F7F8] text-[#111318]"
                                           }`}
                                         >
                                           {row.inWishlist ? (
-                                            <>
-                                              <BookmarkCheck className="w-3.5 h-3.5 text-[#2557D6]" />
-                                              <span>已想收</span>
-                                            </>
+                                            <BookmarkCheck className="w-3 h-3 text-[#2557D6]" />
                                           ) : (
-                                            <>
-                                              <Bookmark className="w-3.5 h-3.5" />
-                                              <span>想收</span>
-                                            </>
+                                            <Bookmark className="w-3 h-3" />
                                           )}
+                                          <span className="hidden sm:inline">
+                                            {row.inWishlist ? "已想收" : "想收"}
+                                          </span>
                                         </button>
                                         <button
                                           type="button"
                                           onClick={() =>
                                             onOpenCaptureForAlbum({
-                                              title: row.title,
+                                              title: row.displayTitle,
                                               artist: "Various Artists",
                                               year: row.year,
-                                              genre: activeProfile.eraAndStyle || "Electronic",
+                                              genre:
+                                                activeProfile.eraAndStyle || "Electronic",
                                               isCompilation: true,
                                               seriesName: activeProfile.seriesName,
                                             })
                                           }
-                                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                                          className="min-h-[28px] px-2 py-0.5 rounded-md bg-[#2557D6] hover:bg-[#1D46B3] text-white text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                                         >
-                                          <Camera className="w-3.5 h-3.5" />
-                                          <span>拍照</span>
+                                          <Camera className="w-3 h-3" />
+                                          <span className="hidden sm:inline">拍照</span>
                                         </button>
                                       </>
-                                    ) : null}
+                                    )}
 
                                     <button
                                       type="button"
@@ -1368,195 +1818,43 @@ export function SeriesCatalogView({
                                         }
                                       }}
                                       title="从系列表格移除此专辑"
-                                      aria-label={`从系列表格移除 ${row.title}`}
-                                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                                      aria-label={`移除 ${row.displayTitle}`}
+                                      className="min-h-[28px] px-2 py-0.5 rounded-md text-xs text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
+                                      <span>移除</span>
                                     </button>
-                                  </div>
+                                  </>
                                 )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Mobile Stacked Table Rows */}
-                  <ul className="md:hidden divide-y divide-[#E2E5EA]">
-                    {visibleRows.map((row) => {
-                      const matched = row.matchedVinyl;
-                      return (
-                        <li
-                          key={row.id}
-                          className={`p-4 space-y-2.5 ${
-                            row.isOwned ? "bg-[#F9FAFB]" : "bg-white"
-                          }`}
-                        >
-                          <div className="flex items-start gap-3">
-                            <button
-                              type="button"
-                              onClick={() => void handleToggleOwnedState(row.id, Boolean(matched))}
-                              aria-label={`${row.title} ${row.isOwned ? "已收录" : "未收录"}`}
-                              className={`mt-0.5 w-6 h-6 rounded-md border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
-                                row.isOwned
-                                  ? "bg-[#2557D6] border-[#2557D6] text-white"
-                                  : "bg-white border-[#CBD5E1]"
-                              }`}
-                            >
-                              {row.isOwned && (
-                                <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                              )}
-                            </button>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline gap-2 flex-wrap">
-                                <span className="font-mono text-xs font-semibold text-[#2557D6] tabular-nums">
-                                  {row.volumeNumber}
-                                </span>
-                                <span className="font-mono text-xs text-[#5B6270] tabular-nums">
-                                  {row.year}
-                                </span>
                               </div>
-                              {matched ? (
-                                <button
-                                  type="button"
-                                  onClick={() => onSelectVinyl(matched)}
-                                  className="text-sm font-semibold text-[#111318] hover:text-[#2557D6] text-left mt-0.5 cursor-pointer"
-                                >
-                                  {row.title}
-                                </button>
-                              ) : (
-                                <p className="text-sm font-semibold text-[#111318] mt-0.5">
-                                  {row.title}
-                                </p>
-                              )}
-                              {row.subtitle && (
-                                <p className="text-xs font-medium text-[#374151] mt-1">
-                                  {row.subtitle}
-                                </p>
-                              )}
-                              <p className="text-xs text-[#5B6270] mt-0.5 leading-relaxed">
-                                {row.highlights}
-                              </p>
-                              {row.isOwned ? (
-                                <p className="text-xs font-medium text-[#15803D] mt-1 tabular-nums">
-                                  {row.isAutoMatched && matched
-                                    ? `✓ 藏品架 · 已听 ${matched.playCount} 次`
-                                    : "✓ 已手动标记拥有"}
-                                </p>
-                              ) : matched && row.excludedAutoMatch ? (
-                                <p className="text-xs text-[#8D95A5] mt-1">
-                                  已手动取消勾选（点左侧方框可恢复）
-                                </p>
-                              ) : null}
                             </div>
-                          </div>
 
-                          <div className="flex items-center gap-2 pl-9 flex-wrap">
-                            {!row.isOwned && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={row.inWishlist}
-                                  onClick={() =>
-                                    void onAddToWishlist({
-                                      title: row.title,
-                                      artist: "Various Artists",
-                                      year: row.year,
-                                      genre: activeProfile.eraAndStyle || "Compilation",
-                                      label: activeProfile.curatorOrLabel,
-                                      reason: `${activeProfile.seriesName} · ${row.highlights}`,
-                                    })
-                                  }
-                                  className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-                                    row.inWishlist
-                                      ? "bg-[#F6F7F8] border-[#E2E5EA] text-[#5B6270]"
-                                      : "bg-white border-[#E2E5EA] text-[#111318]"
-                                  }`}
-                                >
-                                  {row.inWishlist ? (
-                                    <>
-                                      <BookmarkCheck className="w-3.5 h-3.5 text-[#2557D6]" />
-                                      <span>已想收</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Bookmark className="w-3.5 h-3.5" />
-                                      <span>加入想收</span>
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onOpenCaptureForAlbum({
-                                      title: row.title,
-                                      artist: "Various Artists",
-                                      year: row.year,
-                                      genre: activeProfile.eraAndStyle || "Electronic",
-                                      isCompilation: true,
-                                      seriesName: activeProfile.seriesName,
-                                    })
-                                  }
-                                  className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#2557D6] text-white text-xs font-medium inline-flex items-center gap-1.5"
-                                >
-                                  <Camera className="w-3.5 h-3.5" />
-                                  <span>拍照收录</span>
-                                </button>
-                              </>
-                            )}
-                            {confirmDeleteVolId === row.id ? (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteVolId(null)}
-                                  className="min-h-[36px] px-2.5 py-1 rounded border border-[#E2E5EA] bg-white text-xs"
-                                >
-                                  取消
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleRemoveVolume(row.id)}
-                                  className="min-h-[36px] px-2.5 py-1 rounded bg-[#DC2626] text-white text-xs font-medium"
-                                >
-                                  移出表格
-                                </button>
-                                {matched && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void handleRemoveVolume(row.id, matched.id, true)
-                                    }
-                                    className="min-h-[36px] px-2.5 py-1 rounded bg-[#991B1B] text-white text-xs font-medium"
-                                  >
-                                    并删唱片
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (matched) {
-                                    setConfirmDeleteVolId(row.id);
-                                  } else {
-                                    void handleRemoveVolume(row.id);
-                                  }
-                                }}
-                                className="min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs text-[#8D95A5] hover:text-[#DC2626] inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>移除</span>
-                              </button>
-                            )}
+                            {/* Line 2: Single-line description */}
+                            <p className="truncate text-xs leading-[18px] text-[#5B6270] mt-0.5 tabular-nums">
+                              {row.isOwned ? (
+                                <>
+                                  <span className="font-medium text-[#15803D]">
+                                    {row.isAutoMatched && matched
+                                      ? `✓ 已听 ${matched.playCount} 次`
+                                      : "✓ 已手动标记拥有"}
+                                  </span>
+                                  {descParts ? ` · ${descParts}` : ""}
+                                </>
+                              ) : matched && row.excludedAutoMatch ? (
+                                <>
+                                  <span className="text-[#8D95A5]">已取消勾选</span>
+                                  {descParts ? ` · ${descParts}` : ""}
+                                </>
+                              ) : (
+                                descParts || "待收集分卷"
+                              )}
+                            </p>
                           </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
             </div>
           </>
@@ -1668,7 +1966,8 @@ export function SeriesCatalogView({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredDirectory.map((entry) => {
             const hasCache = isSeriesProfileValid(entry.cached);
-            const totalVols = hasCache ? entry.cached!.volumes.length : 0;
+            const totalVols = hasCache ? entry.reconciledTotalCount : 0;
+            const ownedNum = hasCache ? entry.reconciledOwnedCount : entry.ownedVinyls.length;
             const isConfirming = confirmDeleteDirKey === entry.key;
             const ownedIds = entry.ownedVinyls.map((v) => v.id);
 
@@ -1704,7 +2003,7 @@ export function SeriesCatalogView({
                         {entry.seriesName}
                       </h3>
                       <p className="text-xs text-[#5B6270] mt-1 tabular-nums truncate">
-                        已收 {entry.ownedVinyls.length} 张 · 累计听 {entry.totalSpins} 次
+                        已收 {ownedNum} 张 · 累计听 {entry.totalSpins} 次
                         {totalVols > 0 ? ` · 全系列 ${totalVols} 卷` : ""}
                       </p>
                       <p className="text-xs mt-0.5 truncate">

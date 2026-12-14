@@ -52,6 +52,9 @@ export interface VinylRecord {
   discColor?: string;
   isCompilation?: boolean;
   seriesName?: string;
+  lastCleanedAt?: number;
+  innerSleeveChangedAt?: number;
+  careNote?: string;
 }
 
 export interface ListeningLog {
@@ -83,6 +86,7 @@ export interface ArtistProfile {
   origin: string;
   birthDate?: string;
   deathDate?: string;
+  coverImage?: string;
   primaryGenres: string[];
   biography: string[];
   milestones: ArtistMilestone[];
@@ -107,6 +111,7 @@ export interface SeriesProfile {
   seriesName: string;
   curatorOrLabel: string;
   eraAndStyle: string;
+  coverImage?: string;
   overview: string[];
   volumes: SeriesVolumeItem[];
   customTotalVolumes?: number;
@@ -174,4 +179,11 @@ export interface GrooveLogBackup {
   artists: ArtistProfile[];
   series?: SeriesProfile[];
   wishlist: WishlistItem[];
+  stylusConfig?: {
+    stylusName: string;
+    ratedHours: number;
+    avgSpinMinutes: number;
+    installedAt: number;
+    baselineSpins: number;
+  };
 }

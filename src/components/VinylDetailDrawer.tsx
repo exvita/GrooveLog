@@ -3,6 +3,7 @@ import {
   Clock,
   Copy,
   Disc3,
+  Droplets,
   Edit3,
   ExternalLink,
   ImagePlus,
@@ -11,14 +12,17 @@ import {
   Play,
   RefreshCw,
   Search,
+  Share2,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
+import { formatCareDateLabel } from "../lib/careLedger";
 import { isVariousArtists } from "../lib/db";
 import { compressImageFile, convertDataUrlToSquareWebp } from "../lib/imageUtils";
 import { DEFAULT_DISC_COLOR_ID, getDiscColorPreset } from "../lib/discColors";
@@ -31,6 +35,7 @@ import type {
   VinylRecord,
 } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
+import { PosterExportModal } from "./PosterExportModal";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
 import { StarRating } from "./StarRating";
@@ -119,9 +124,28 @@ export function VinylDetailDrawer({
   const [isLoadingSummary, setIsLoadingSummary] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [doubaoCopiedMsg, setDoubaoCopiedMsg] = useState<string | null>(null);
+  const [careNoteInput, setCareNoteInput] = useState("");
+  const [careFeedback, setCareFeedback] = useState<string | null>(null);
+  const [isPosterOpen, setIsPosterOpen] = useState(false);
+  const [isSpinning, setIsSpinning] = useState(false);
+  const [spinAnimKey, setSpinAnimKey] = useState(0);
+  const spinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!vinyl) return;
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+      spinTimerRef.current = null;
+    }
+    setIsSpinning(false);
     setIsEditing(false);
     setConfirmDelete(false);
     setIsRefreshingCover(false);
@@ -145,6 +169,9 @@ export function VinylDetailDrawer({
     setEditSeriesName(vinyl.seriesName || "");
     setEditCoverImage(vinyl.coverImage || "");
     setEditTracklistText(formatTracklistText(vinyl.tracklist));
+    setCareNoteInput(vinyl.careNote || "");
+    setCareFeedback(null);
+    setIsPosterOpen(false);
   }, [vinyl?.id]);
 
   // Automatically fetch & locally cache Apple Music link + tracklist if missing for this disc
@@ -158,6 +185,8 @@ export function VinylDetailDrawer({
     autoEnrichedIdsRef.current.add(vinyl.id);
     void enrichMetadataForVinyl(vinyl, true);
   }, [vinyl?.id]);
+
+  const singleVinylList = useMemo(() => (vinyl ? [vinyl] : []), [vinyl]);
 
   if (!vinyl) return null;
 
@@ -250,6 +279,18 @@ export function VinylDetailDrawer({
 
   async function handleLogSpin() {
     if (!vinyl) return;
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+    }
+    setIsSpinning(false);
+    requestAnimationFrame(() => {
+      setSpinAnimKey((k) => k + 1);
+      setIsSpinning(true);
+    });
+    spinTimerRef.current = window.setTimeout(() => {
+      setIsSpinning(false);
+      spinTimerRef.current = null;
+    }, 2450);
     await onSpinVinyl(vinyl, spinNote.trim() || undefined);
     setSpinNote("");
   }
@@ -467,6 +508,18 @@ export function VinylDetailDrawer({
             {isEditing ? "编辑唱片档案与主图" : "唱片档案详情"}
           </span>
           <div className="flex items-center gap-1">
+            {!isEditing && (
+              <button
+                type="button"
+                onClick={() => setIsPosterOpen(true)}
+                aria-label="生成晒碟海报"
+                title="生成晒碟海报"
+                className="min-h-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg text-[#5B6270] hover:text-[#2557D6] hover:bg-[#EEF4FF] text-xs font-medium cursor-pointer"
+              >
+                <Share2 className="w-4 h-4" />
+                <span className="hidden sm:inline">生成海报</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -500,10 +553,12 @@ export function VinylDetailDrawer({
               {/* Album Cover with Peeking Half-Vinyl Disc & Core Metadata */}
               <div className="space-y-4">
                 <CoverWithHalfVinyl
+                  key={`${vinyl.id}-${spinAnimKey}`}
                   coverImage={vinyl.coverImage}
                   alt={`${vinyl.title} 封面`}
                   title={vinyl.title}
                   discColor={vinyl.discColor}
+                  spinning={isSpinning}
                   onChangeColor={(nextColor) => void handleDiscColorChange(nextColor)}
                 />
 
@@ -642,10 +697,18 @@ export function VinylDetailDrawer({
                   <button
                     type="button"
                     onClick={handleLogSpin}
-                    className="min-h-[44px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer active:scale-[0.98]"
+                    className={`min-h-[44px] px-4 py-2 rounded-lg text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
+                      isSpinning
+                        ? "bg-[#1D46B3]"
+                        : "bg-[#2557D6] hover:bg-[#1D46B3]"
+                    }`}
                   >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>记录本次聆听</span>
+                    {isSpinning ? (
+                      <Disc3 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current" />
+                    )}
+                    <span>{isSpinning ? "放碟旋转中..." : "记录本次聆听"}</span>
                   </button>
                 </div>
 
@@ -926,8 +989,90 @@ export function VinylDetailDrawer({
                 </div>
               )}
 
+              {/* Vinyl Care & Sleeve Ledger */}
+              <div className="border-t border-[#E2E5EA] pt-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#111318] flex items-center gap-1.5">
+                    <Droplets className="w-4 h-4 text-[#2557D6]" />
+                    <span>黑胶养护记录</span>
+                  </h3>
+                  {careFeedback && (
+                    <span className="text-xs font-medium text-[#15803D]">{careFeedback}</span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[11px] text-[#5B6270] block">上次洗碟</span>
+                      <span className="text-xs font-medium text-[#111318] tabular-nums truncate block mt-0.5">
+                        {formatCareDateLabel(vinyl.lastCleanedAt)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onPatchVinyl(vinyl.id, { lastCleanedAt: Date.now() }, true);
+                        setCareFeedback("已记录本次洗碟");
+                        setTimeout(() => setCareFeedback(null), 2200);
+                      }}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#EEF4FF] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium text-[#111318] shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Droplets className="w-3.5 h-3.5 text-[#2557D6]" />
+                      <span>洗碟打卡</span>
+                    </button>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[11px] text-[#5B6270] block">更换内袋</span>
+                      <span className="text-xs font-medium text-[#111318] tabular-nums truncate block mt-0.5">
+                        {formatCareDateLabel(vinyl.innerSleeveChangedAt)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onPatchVinyl(vinyl.id, { innerSleeveChangedAt: Date.now() }, true);
+                        setCareFeedback("已记录更换防静电内袋");
+                        setTimeout(() => setCareFeedback(null), 2200);
+                      }}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#EEF4FF] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium text-[#111318] shrink-0 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#2557D6]" />
+                      <span>换内袋</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={careNoteInput}
+                    onChange={(e) => setCareNoteInput(e.target.value)}
+                    placeholder="养护备注（如：超声波洗碟 / 换日本抗静电内袋）"
+                    className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onPatchVinyl(
+                        vinyl.id,
+                        { careNote: careNoteInput.trim() || undefined },
+                        true
+                      );
+                      setCareFeedback("养护备注已保存");
+                      setTimeout(() => setCareFeedback(null), 2200);
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] shrink-0 cursor-pointer"
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+
               {/* Listening History Timeline */}
-              <div className="border-t border-[#E2E5EA] pt-4">
+              <div className="border-t border-[#E2E5EA] pt-5">
                 <h3 className="text-sm font-semibold text-[#111318] mb-3 flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-[#5B6270]" />
                   <span>聆听时间线（{albumLogs.length} 条记录）</span>
@@ -1207,6 +1352,14 @@ export function VinylDetailDrawer({
           )}
         </div>
       </div>
+
+      <PosterExportModal
+        isOpen={isPosterOpen}
+        onClose={() => setIsPosterOpen(false)}
+        mode="single"
+        vinyls={singleVinylList}
+        singleVinyl={vinyl}
+      />
     </div>
   );
 }

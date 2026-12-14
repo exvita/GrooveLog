@@ -7,6 +7,7 @@ import type {
   VinylRecord,
   WishlistItem,
 } from "../types/vinyl";
+import { loadStylusConfig, saveStylusConfig } from "./careLedger";
 
 const DB_NAME = "groovelog_db";
 const DB_VERSION = 3;
@@ -427,6 +428,7 @@ export async function exportDatabaseBackup(): Promise<GrooveLogBackup> {
     artists,
     series,
     wishlist,
+    stylusConfig: loadStylusConfig(),
   };
 }
 
@@ -439,6 +441,9 @@ export async function importDatabaseBackup(
   }
   if (mode === "replace") {
     await clearAllDatabaseStores();
+  }
+  if (backup.stylusConfig && typeof backup.stylusConfig === "object") {
+    saveStylusConfig(backup.stylusConfig);
   }
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {

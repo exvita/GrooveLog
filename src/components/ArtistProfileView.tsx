@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  ImagePlus,
   Layers,
   Loader2,
   Pencil,
@@ -20,8 +21,8 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, FormEvent } from "react";
 import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import {
   createId,
@@ -30,8 +31,10 @@ import {
   isArtistMatch,
   normalizeArtistKey,
 } from "../lib/db";
+import { compressImageFile, convertDataUrlToSquareWebp } from "../lib/imageUtils";
 import type {
   ArtistDiscographyItem,
+  ArtistMilestone,
   ArtistProfile,
   SeriesProfile,
   VinylRecord,
@@ -229,6 +232,21 @@ export function ArtistProfileView({
   const [copyTemplateKey, setCopyTemplateKey] = useState("");
   const [isEditingTotalAlbums, setIsEditingTotalAlbums] = useState(false);
   const [totalAlbumsDraft, setTotalAlbumsDraft] = useState("");
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState("");
+  const [birthDateDraft, setBirthDateDraft] = useState("");
+  const [deathDateDraft, setDeathDateDraft] = useState("");
+  const [originDraft, setOriginDraft] = useState("");
+  const [genresDraft, setGenresDraft] = useState("");
+  const [biographyDraft, setBiographyDraft] = useState("");
+  const [milestonesDraft, setMilestonesDraft] = useState<ArtistMilestone[]>([]);
+  const [profileEditError, setProfileEditError] = useState<string | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [coverImageDraft, setCoverImageDraft] = useState("");
+  const [coverFeedback, setCoverFeedback] = useState<string | null>(null);
+  const [isProcessingCover, setIsProcessingCover] = useState(false);
+
+  const artistCoverUploadRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setConfirmDeleteDetail(false);
@@ -239,6 +257,9 @@ export function ArtistProfileView({
     setSortOrder("asc");
     setIsEditingTotalAlbums(false);
     setTotalAlbumsDraft("");
+    setIsEditingProfile(false);
+    setProfileEditError(null);
+    setCoverFeedback(null);
     if (selectedSeriesTarget) {
       setSubMode("series");
     } else if (selectedArtistName) {
@@ -441,6 +462,10 @@ export function ArtistProfileView({
         customTotalAlbums:
           forceRefresh && rawCachedProfile
             ? rawCachedProfile.customTotalAlbums
+            : undefined,
+        coverImage:
+          forceRefresh && rawCachedProfile
+            ? rawCachedProfile.coverImage
             : undefined,
         updatedAt: Date.now(),
       };
@@ -725,6 +750,127 @@ export function ArtistProfileView({
     setTotalAlbumsDraft("");
   }
 
+  function openEditProfileForm(profile: ArtistProfile) {
+    setProfileEditError(null);
+    setCoverFeedback(null);
+    setCoverImageDraft(profile.coverImage || "");
+    setProfileNameDraft(profile.name);
+    setBirthDateDraft(profile.birthDate || "");
+    setDeathDateDraft(profile.deathDate || "");
+    setOriginDraft(profile.origin || "");
+    setGenresDraft((profile.primaryGenres || []).join("、"));
+    setBiographyDraft((profile.biography || []).join("\n\n"));
+    setMilestonesDraft(
+      (profile.milestones || []).map((m) => ({
+        year: m.year || "",
+        title: m.title || "",
+        description: m.description || "",
+      }))
+    );
+    setIsEditingProfile(true);
+  }
+
+  async function handleUploadArtistCover(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setIsProcessingCover(true);
+    setCoverFeedback(null);
+    try {
+      const compressed = await compressImageFile(file);
+      const webpCover = await convertDataUrlToSquareWebp(compressed.dataUrl, 800, 0.84);
+      setCoverImageDraft(webpCover);
+      setCoverFeedback("已载入新主图（800×800 WebP），点击底部「保存艺人档案」即可生效");
+    } catch (err) {
+      setCoverFeedback(
+        err instanceof Error ? err.message : "图片处理失败，请更换一张照片。"
+      );
+    } finally {
+      setIsProcessingCover(false);
+    }
+  }
+
+  function handleUpdateMilestoneDraft(
+    idx: number,
+    field: keyof ArtistMilestone,
+    value: string
+  ) {
+    setMilestonesDraft((prev) =>
+      prev.map((m, i) => (i === idx ? { ...m, [field]: value } : m))
+    );
+  }
+
+  function handleAddMilestoneDraft() {
+    setMilestonesDraft((prev) => [
+      ...prev,
+      { year: "", title: "", description: "" },
+    ]);
+  }
+
+  function handleRemoveMilestoneDraft(idx: number) {
+    setMilestonesDraft((prev) => prev.filter((_, i) => i !== idx));
+  }
+
+  async function handleSaveProfileEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProfile) return;
+    const cleanedName = profileNameDraft.trim();
+    if (!cleanedName) {
+      setProfileEditError("请填写艺人或乐队名称。");
+      return;
+    }
+    const cleanedBio = biographyDraft
+      .split(/\r?\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (cleanedBio.length === 0) {
+      setProfileEditError("请至少保留一段生平故事与风格描述。");
+      return;
+    }
+
+    const cleanedGenres = genresDraft
+      .split(/[,，、/|]+/)
+      .map((g) => g.trim())
+      .filter(Boolean);
+
+    const cleanedMilestones = milestonesDraft
+      .map((m) => ({
+        year: m.year.trim(),
+        title: m.title.trim(),
+        description: m.description.trim(),
+      }))
+      .filter((m) => m.year || m.title || m.description);
+
+    setProfileEditError(null);
+    setIsSavingProfile(true);
+    try {
+      const updatedProfile: ArtistProfile = {
+        ...activeProfile,
+        name: cleanedName,
+        birthDate: birthDateDraft.trim(),
+        deathDate: deathDateDraft.trim(),
+        origin: originDraft.trim(),
+        coverImage: coverImageDraft || undefined,
+        primaryGenres: cleanedGenres,
+        biography: cleanedBio,
+        milestones: cleanedMilestones,
+        updatedAt: Date.now(),
+      };
+      await onSaveArtistProfile(updatedProfile);
+      setIsEditingProfile(false);
+      setCoverFeedback(null);
+      if (selectedArtistName && cleanedName !== selectedArtistName) {
+        onSelectArtistName(cleanedName);
+      }
+    } catch (err) {
+      setProfileEditError(
+        err instanceof Error ? err.message : "保存艺术家资料失败，请重试。"
+      );
+    } finally {
+      setIsSavingProfile(false);
+    }
+  }
+
   const visibleChecklist = useMemo(() => {
     const filtered =
       checklistFilter === "owned"
@@ -789,15 +935,37 @@ export function ArtistProfileView({
 
           <div className="flex items-center gap-2 flex-wrap">
             {activeProfile && (
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() => void fetchArtistProfile(activeProfile.name, true)}
-                className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-                <span>刷新档案</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isEditingProfile) {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    } else {
+                      openEditProfileForm(activeProfile);
+                    }
+                  }}
+                  className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                    isEditingProfile
+                      ? "border-[#2557D6] bg-[#EEF4FF] text-[#2557D6]"
+                      : "border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318]"
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{isEditingProfile ? "收起编辑" : "编辑档案"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() => void fetchArtistProfile(activeProfile.name, true)}
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                  <span>刷新档案</span>
+                </button>
+              </>
             )}
 
             <button
@@ -882,36 +1050,316 @@ export function ArtistProfileView({
           </div>
         ) : activeProfile ? (
           <div className="mt-6 space-y-6">
-            {/* Artist Header Banner + Collection Progress */}
-            <div className="bg-white border border-[#E2E5EA] rounded-2xl p-5 md:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-              <div className="space-y-2">
-                <h1 className="font-display text-2xl md:text-4xl font-bold text-[#111318] tracking-tight">
-                  {activeProfile.name}
-                </h1>
-                {(activeProfile.birthDate || activeProfile.deathDate) ? (
-                  <p className="text-sm font-medium text-[#272B33] tabular-nums">
-                    {[
-                      activeProfile.birthDate ? `出生 / 成立：${activeProfile.birthDate}` : "",
-                      activeProfile.deathDate ? `逝世 / 状态：${activeProfile.deathDate}` : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                ) : (
-                  <p className="text-xs text-[#8D95A5]">
-                    暂未记录出生/死亡日期，点击右上角「刷新档案」即可自动补全
-                  </p>
+            {isEditingProfile && (
+              <form
+                onSubmit={(e) => void handleSaveProfileEdit(e)}
+                className="bg-white border border-[#2557D6] rounded-2xl p-5 md:p-6 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-base md:text-lg font-semibold text-[#111318]">
+                      编辑艺人档案资料
+                    </h2>
+                    <p className="text-xs text-[#5B6270] mt-0.5">
+                      修改后仅保存在本机数据库，不会影响下方专辑对照表与收录进度
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    }}
+                    aria-label="关闭编辑表单"
+                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5B6270] hover:text-[#111318] hover:bg-[#F6F7F8] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {profileEditError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{profileEditError}</span>
+                  </div>
                 )}
-                <p className="text-sm text-[#5B6270] tabular-nums">
-                  {[
-                    activeProfile.origin,
-                    ...activeProfile.primaryGenres,
-                    `已本地缓存 · ${new Date(activeProfile.updatedAt).toLocaleDateString("zh-CN")}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              </div>
+
+                {/* Editable Artist Cover Image */}
+                <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-start gap-3.5">
+                  <div className="w-24 h-24 shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0]">
+                    <CoverImage
+                      src={coverImageDraft}
+                      alt={`${profileNameDraft || activeProfile.name} 主图预览`}
+                      title={profileNameDraft || activeProfile.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <p className="text-xs font-semibold text-[#111318]">艺人档案主图</p>
+                    <input
+                      ref={artistCoverUploadRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleUploadArtistCover(e)}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isProcessingCover}
+                        onClick={() => artistCoverUploadRef.current?.click()}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {isProcessingCover ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2557D6]" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5" />
+                        )}
+                        <span>上传替换主图</span>
+                      </button>
+                      {coverImageDraft && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverImageDraft("");
+                            setCoverFeedback("已清空主图预览，保存后生效");
+                          }}
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-xs font-medium text-[#DC2626] cursor-pointer"
+                        >
+                          移除主图
+                        </button>
+                      )}
+                    </div>
+                    {coverFeedback ? (
+                      <p className="text-[11px] text-[#2557D6] leading-relaxed">{coverFeedback}</p>
+                    ) : (
+                      <p className="text-[11px] text-[#8D95A5] leading-relaxed">
+                        未单独设置主图时，列表与详情页将自动使用该艺人名下第一张唱片封面
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      艺人 / 乐队名称 *
+                    </label>
+                    <input
+                      type="text"
+                      value={profileNameDraft}
+                      onChange={(e) => setProfileNameDraft(e.target.value)}
+                      placeholder="例如 Miles Davis / 坂本龙一"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      地区与身份定位
+                    </label>
+                    <input
+                      type="text"
+                      value={originDraft}
+                      onChange={(e) => setOriginDraft(e.target.value)}
+                      placeholder="例如 美国伊利诺伊州 · 爵士小号手 / 作曲家"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      出生 / 成立日期
+                    </label>
+                    <input
+                      type="text"
+                      value={birthDateDraft}
+                      onChange={(e) => setBirthDateDraft(e.target.value)}
+                      placeholder="例如 1926-05-26 或 1965年成立"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      逝世 / 乐队现状
+                    </label>
+                    <input
+                      type="text"
+                      value={deathDateDraft}
+                      onChange={(e) => setDeathDateDraft(e.target.value)}
+                      placeholder="例如 1991-09-28 / 活跃中 / 已解散"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#111318] mb-1">
+                    主要流派标签（可用顿号「、」或逗号分隔）
+                  </label>
+                  <input
+                    type="text"
+                    value={genresDraft}
+                    onChange={(e) => setGenresDraft(e.target.value)}
+                    placeholder="例如 Jazz、Modal Jazz、Fusion"
+                    className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#111318] mb-1">
+                    生平故事与风格演变 *（每换行一次即为一个展示段落）
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={biographyDraft}
+                    onChange={(e) => setBiographyDraft(e.target.value)}
+                    placeholder="填写艺人背景、创作历程与音乐风格转变..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] leading-relaxed focus:outline-none focus:border-[#2557D6]"
+                  />
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[#111318]">
+                      重要音乐经历时间线（{milestonesDraft.length} 项）
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleAddMilestoneDraft}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-xs font-medium text-[#2557D6] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>添加里程碑</span>
+                    </button>
+                  </div>
+
+                  {milestonesDraft.length === 0 ? (
+                    <p className="text-xs text-[#8D95A5] py-2">
+                      暂无时间线节点，点击右上角「添加里程碑」可手动新增。
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {milestonesDraft.map((m, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] space-y-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={m.year}
+                              onChange={(e) =>
+                                handleUpdateMilestoneDraft(idx, "year", e.target.value)
+                              }
+                              placeholder="年份（如 1959）"
+                              className="w-28 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-mono text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                            />
+                            <input
+                              type="text"
+                              value={m.title}
+                              onChange={(e) =>
+                                handleUpdateMilestoneDraft(idx, "title", e.target.value)
+                              }
+                              placeholder="事件标题"
+                              className="flex-1 min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs font-medium text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMilestoneDraft(idx)}
+                              aria-label="删除该里程碑"
+                              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-[#DC2626] shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={m.description}
+                            onChange={(e) =>
+                              handleUpdateMilestoneDraft(idx, "description", e.target.value)
+                            }
+                            placeholder="事件描述与音乐影响..."
+                            className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white text-xs text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5EA]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#5B6270] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="min-h-[40px] px-5 py-2 rounded-xl bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isSavingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>保存艺人档案</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Artist Header Banner + Collection Progress */}
+            {(() => {
+              const artistBannerCover =
+                activeProfile.coverImage ||
+                ownedByArtist.find((v) => v.coverImage)?.coverImage ||
+                "";
+              return (
+                <div className="bg-white border border-[#E2E5EA] rounded-2xl p-5 md:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                  <div className="flex items-start gap-4 min-w-0">
+                    {artistBannerCover && (
+                      <div className="w-20 h-20 md:w-24 md:h-24 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] shrink-0">
+                        <CoverImage
+                          src={artistBannerCover}
+                          alt={activeProfile.name}
+                          title={activeProfile.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="space-y-2 min-w-0">
+                      <h1 className="font-display text-2xl md:text-4xl font-bold text-[#111318] tracking-tight">
+                        {activeProfile.name}
+                      </h1>
+                      {(activeProfile.birthDate || activeProfile.deathDate) ? (
+                        <p className="text-sm font-medium text-[#272B33] tabular-nums">
+                          {[
+                            activeProfile.birthDate ? `出生 / 成立：${activeProfile.birthDate}` : "",
+                            activeProfile.deathDate ? `逝世 / 状态：${activeProfile.deathDate}` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-[#8D95A5]">
+                          暂未记录出生/死亡日期，点击右上角「刷新档案」即可自动补全
+                        </p>
+                      )}
+                      <p className="text-sm text-[#5B6270] tabular-nums">
+                        {[
+                          activeProfile.origin,
+                          ...activeProfile.primaryGenres,
+                          `已本地缓存 · ${new Date(activeProfile.updatedAt).toLocaleDateString("zh-CN")}`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                  </div>
 
               <div className="w-full lg:w-80 shrink-0 p-4 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -986,6 +1434,8 @@ export function ArtistProfileView({
                 </div>
               </div>
             </div>
+              );
+            })()}
 
             {/* Desktop Split: Left Biography & Timeline | Right Discography Checklist */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -1705,7 +2155,7 @@ export function ArtistProfileView({
                   >
                     <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
                       <CoverImage
-                        src={item.covers[0]}
+                        src={cached?.coverImage || item.covers[0]}
                         alt={item.name}
                         title={item.name}
                         className="w-full h-full object-cover"

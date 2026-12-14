@@ -8,7 +8,7 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Gemini-Api-Key, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key');
+header('Access-Control-Allow-Headers: Content-Type, X-Gemini-Api-Key, X-Gemini-Model, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key, X-AI-Safety-Id');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(204);
@@ -21,7 +21,6 @@ if (file_exists(__DIR__ . '/config.php')) {
 
 define('PRIMARY_MODEL_ID', 'gemini-3.5-flash-lite');
 define('FALLBACK_MODEL_ID', 'gemini-3.1-flash-lite');
-define('RECOMMEND_MODEL_ID', 'gemini-4-hydrogen');
 
 function sendJson($data, int $status = 200): void {
     http_response_code($status);
@@ -52,11 +51,17 @@ function getHeaderApiKey(): string {
     return getHeaderValue('x-gemini-api-key');
 }
 
+function getHeaderGeminiModel(): string {
+    $m = getHeaderValue('x-gemini-model');
+    return $m !== '' ? $m : PRIMARY_MODEL_ID;
+}
+
 function getExternalAiConfig(): ?array {
     $provider = strtolower(getHeaderValue('x-ai-provider'));
     $apiKey = getHeaderValue('x-ai-api-key');
     $baseUrl = rtrim(getHeaderValue('x-ai-base-url'), '/');
     $model = getHeaderValue('x-ai-model');
+    $safetyId = substr(getHeaderValue('x-ai-safety-id'), 0, 128);
 
     if (($provider !== 'openai_compatible' && $provider !== 'anthropic') || $apiKey === '' || $baseUrl === '' || $model === '') {
         return null;
@@ -66,6 +71,7 @@ function getExternalAiConfig(): ?array {
         'apiKey' => $apiKey,
         'baseUrl' => $baseUrl,
         'model' => $model,
+        'safetyId' => $safetyId,
     ];
 }
 
@@ -108,8 +114,21 @@ function hasCorruptedText($value): bool {
     return preg_match('/WAIT!|Do NOT include|```/i', $value) === 1;
 }
 
+function stripThinkingBlocks(string $raw): string {
+    $text = trim((string) preg_replace('/<think>[\s\S]*?<\/think>/i', '', $raw));
+    if (stripos($text, '<think>') !== false) {
+        $bracePos = strpos($text, '{');
+        if ($bracePos !== false) {
+            $text = substr($text, $bracePos);
+        } else {
+            $text = trim((string) preg_replace('/<think>[\s\S]*/i', '', $text));
+        }
+    }
+    return $text;
+}
+
 function parseModelJson(?string $rawText): array {
-    $cleaned = trim((string) $rawText);
+    $cleaned = stripThinkingBlocks((string) $rawText);
     $cleaned = preg_replace('/^```(?:json)?\s*/i', '', $cleaned);
     $cleaned = preg_replace('/\s*```$/i', '', $cleaned);
     $cleaned = trim((string) $cleaned);
@@ -230,7 +249,7 @@ function httpMultiGet(array $requests, int $timeoutSec = 5): array {
 
 function callGeminiWithRetry(string $apiKey, string $model, array $payload, int $maxAttempts = 3, int $timeoutSec = 26): array {
     $candidates = [$model];
-    if ($model === RECOMMEND_MODEL_ID && !in_array(PRIMARY_MODEL_ID, $candidates, true)) {
+    if ($model !== PRIMARY_MODEL_ID && $model !== FALLBACK_MODEL_ID) {
         $candidates[] = PRIMARY_MODEL_ID;
     }
     if (!in_array(FALLBACK_MODEL_ID, $candidates, true)) {
@@ -309,7 +328,7 @@ function callGeminiWithRetry(string $apiKey, string $model, array $payload, int 
 }
 
 function parseFlexibleJson(string $rawText): array {
-    $cleaned = trim($rawText);
+    $cleaned = stripThinkingBlocks($rawText);
     $cleaned = preg_replace('/^```(?:json)?\s*/i', '', $cleaned);
     $cleaned = preg_replace('/\s*```$/i', '', $cleaned);
     $cleaned = trim((string) $cleaned);
@@ -398,12 +417,16 @@ function callExternalAiForJson(array $ext, string $systemInstruction, array $par
         'temperature' => 0.3,
         'response_format' => ['type' => 'json_object'],
     ];
+    if (stripos($base, 'kado.so') !== false) {
+        $safetyId = isset($ext['safetyId']) && $ext['safetyId'] !== '' ? $ext['safetyId'] : 'usr_groovelog_stable_default';
+        $body['safety_identifier'] = $safetyId;
+    }
     $res = httpPostJson($endpoint, [
         'Content-Type: application/json',
         'Authorization: Bearer ' . $ext['apiKey'],
     ], $body, 26);
 
-    if ($res['errno'] === 0 && $res['status'] === 400 && strpos($res['body'], 'response_format') !== false) {
+    if ($res['errno'] === 0 && $res['status'] === 400 && preg_match('/response_format|json_object|structured_outputs/i', $res['body']) === 1) {
         unset($body['response_format']);
         $res = httpPostJson($endpoint, [
             'Content-Type: application/json',
@@ -1313,19 +1336,126 @@ if ($apiPos !== false) {
 }
 $route = rtrim($route, '/');
 
+function getPosterTempDir(): string {
+    $dir = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'groovelog_posters';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0700, true);
+    }
+    return $dir;
+}
+
+function cleanupExpiredPosterFiles(string $dir, int $ttlSeconds = 120): void {
+    if (!is_dir($dir)) return;
+    $now = time();
+    $files = @glob($dir . DIRECTORY_SEPARATOR . '*.json');
+    if (!is_array($files)) return;
+    foreach ($files as $metaFile) {
+        $mtime = @filemtime($metaFile);
+        if ($mtime !== false && ($now - $mtime) > $ttlSeconds) {
+            $pngFile = preg_replace('/\.json$/', '.png', $metaFile);
+            if ($pngFile && file_exists($pngFile)) @unlink($pngFile);
+            @unlink($metaFile);
+        }
+    }
+}
+
+function sanitizePosterFilename($raw): string {
+    $name = trim((string) $raw);
+    if ($name === '') $name = 'groovelog-poster.png';
+    $name = preg_replace('/[\/\\\\?%*:|"<>]+/', '-', $name);
+    $name = preg_replace('/\s+/', '-', (string) $name);
+    $name = preg_replace('/-+/', '-', (string) $name);
+    $name = trim((string) $name, '-');
+    if ($name === '') $name = 'groovelog-poster';
+    if (function_exists('mb_substr')) {
+        $name = mb_substr($name, 0, 96, 'UTF-8');
+    } else {
+        $name = substr($name, 0, 96);
+    }
+    if (strtolower(substr($name, -4)) !== '.png') {
+        $name .= '.png';
+    }
+    return $name;
+}
+
 try {
     if ($route === '/api/health') {
         sendJson(['ok' => true, 'runtime' => 'php']);
+    }
+
+    if ($route === '/api/poster/file' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        $dir = getPosterTempDir();
+        cleanupExpiredPosterFiles($dir);
+        $token = trim((string) ($_GET['token'] ?? ''));
+        if (!preg_match('/^[a-f0-9]{16,64}$/', $token)) {
+            sendJson(['error' => '无效的海报下载凭证。'], 400);
+        }
+        $metaPath = $dir . DIRECTORY_SEPARATOR . $token . '.json';
+        $pngPath = $dir . DIRECTORY_SEPARATOR . $token . '.png';
+        if (!file_exists($metaPath) || !file_exists($pngPath)) {
+            sendJson(['error' => '海报下载链接已过期，请重新点击下载。'], 404);
+        }
+        $meta = json_decode((string) @file_get_contents($metaPath), true);
+        $filename = sanitizePosterFilename($meta['filename'] ?? 'groovelog-poster.png');
+        $disposition = (($_GET['disposition'] ?? '') === 'inline') ? 'inline' : 'attachment';
+        $asciiFallback = preg_replace('/[^\x20-\x7e]/', '_', $filename);
+        $encodedName = rawurlencode($filename);
+
+        header_remove('Content-Type');
+        header('Content-Type: image/png');
+        header('Content-Length: ' . filesize($pngPath));
+        header('Content-Disposition: ' . $disposition . '; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . $encodedName);
+        header('Cache-Control: no-store, max-age=0');
+        header('X-Content-Type-Options: nosniff');
+        readfile($pngPath);
+        exit;
     }
 
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
         sendJson(['error' => 'Method not allowed'], 405);
     }
 
+    $body = getJsonBody();
+
+    if ($route === '/api/poster/prepare') {
+        $rawData = trim((string) ($body['imageBase64'] ?? ''));
+        if ($rawData === '') {
+            sendJson(['error' => '缺少 PNG 图片数据。'], 400);
+        }
+        $b64 = strpos($rawData, ',') !== false ? explode(',', $rawData, 2)[1] : $rawData;
+        $bin = base64_decode($b64, true);
+        if (
+            $bin === false ||
+            strlen($bin) < 16 ||
+            strlen($bin) > 12 * 1024 * 1024 ||
+            substr($bin, 0, 4) !== "\x89PNG"
+        ) {
+            sendJson(['error' => '仅支持有效 PNG 图片数据。'], 400);
+        }
+
+        $dir = getPosterTempDir();
+        cleanupExpiredPosterFiles($dir);
+        $token = bin2hex(random_bytes(16));
+        $filename = sanitizePosterFilename($body['filename'] ?? 'groovelog-poster.png');
+
+        $okPng = @file_put_contents($dir . DIRECTORY_SEPARATOR . $token . '.png', $bin);
+        $okMeta = @file_put_contents($dir . DIRECTORY_SEPARATOR . $token . '.json', json_encode(['filename' => $filename]));
+        if ($okPng === false || $okMeta === false) {
+            sendJson(['error' => '服务器临时目录不可写，请使用全屏长按存图。'], 500);
+        }
+
+        sendJson([
+            'token' => $token,
+            'filename' => $filename,
+            'downloadUrl' => '/api/poster/file?token=' . $token . '&disposition=attachment',
+            'viewUrl' => '/api/poster/file?token=' . $token . '&disposition=inline',
+        ]);
+    }
+
     $headerKey = getHeaderApiKey();
+    $geminiModel = getHeaderGeminiModel();
     $ext = getExternalAiConfig();
     $apiKey = $ext !== null ? '' : getApiKey();
-    $body = getJsonBody();
 
     // 0. Test API Key & Connectivity
     if ($route === '/api/config/test') {
@@ -1407,7 +1537,7 @@ try {
                 '{"title":"专辑名","artist":"艺人或Various Artists","year":"1979","genre":"Jazz","label":"厂牌","format":"12\" LP · 33⅓ RPM","isCompilation":false,"seriesName":"","moodTags":["温暖","夜间"],"keyTracks":["Track 1"],"summary":"简短识别说明","confidence":"high"}'
             );
         } else {
-            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+            $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
                 'systemInstruction' => [
                     'parts' => [['text' => '你是专业黑胶唱片档案管理员。严格按照 responseSchema 输出合法 JSON，禁止在任何字段中输出思考过程、WAIT、markdown 代码块或省略号占位符。']]
                 ],
@@ -1561,7 +1691,7 @@ try {
                         '{"name":"艺人名","origin":"国籍 · 乐手","birthDate":"1926年","deathDate":"在世","primaryGenres":["Jazz"],"biography":["段落1","段落2"],"milestones":[{"year":"1959","title":"标题","description":"描述"}],"discography":[{"title":"专辑名","year":"1959","type":"录音室专辑","description":"亮点"}]}'
                     );
                 } else {
-                    $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                    $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
                         'systemInstruction' => [
                             'parts' => [['text' => '你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。']]
                         ],
@@ -1706,7 +1836,7 @@ try {
                         '{"seriesName":"系列总名","curatorOrLabel":"厂牌","eraAndStyle":"年代与风格","overview":["介绍1","介绍2"],"volumes":[{"volumeNumber":"Vol. 1","title":"专辑名","year":"2018","subtitle":"副标题","highlights":"亮点"}]}'
                     );
                 } else {
-                    $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+                    $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
                         'systemInstruction' => [
                             'parts' => [['text' => '你是专业黑胶合辑系列档案编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT、Do NOT 或 markdown 代码块。']]
                         ],
@@ -1835,7 +1965,7 @@ try {
             sendJson($parsedRec);
         }
 
-        $aiRes = callGeminiWithRetry($apiKey, RECOMMEND_MODEL_ID, [
+        $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
             'systemInstruction' => [
                 'parts' => [['text' => '你是黑胶唱片选碟顾问。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程、WAIT 或 markdown 代码块。']]
             ],
@@ -1875,6 +2005,195 @@ try {
             sendJson(['error' => 'AI 未返回有效的推荐专辑列表，请点击重试。'], 502);
         }
         sendJson($parsedRec);
+    }
+
+    // 3b. Ambient AI Vinyl Picker (weather/geo/time/solar term/holiday)
+    if ($route === '/api/vinyl/ambient-pick') {
+        $collection = $body['collection'] ?? [];
+        $excludeIds = is_array($body['excludeIds'] ?? null) ? $body['excludeIds'] : [];
+        $coords = is_array($body['coords'] ?? null) ? $body['coords'] : [];
+        $clientContext = is_array($body['clientContext'] ?? null) ? $body['clientContext'] : [];
+
+        if (!is_array($collection) || empty($collection)) {
+            sendJson(['error' => '请先在藏品库中收录至少一张黑胶唱片。'], 400);
+        }
+
+        $excludeMap = [];
+        foreach ($excludeIds as $eid) {
+            if (is_string($eid) && $eid !== '') {
+                $excludeMap[$eid] = true;
+            }
+        }
+
+        $candidates = [];
+        foreach ($collection as $item) {
+            $id = (string) ($item['id'] ?? '');
+            if ($id !== '' && !isset($excludeMap[$id])) {
+                $candidates[] = $item;
+            }
+        }
+        if (empty($candidates)) {
+            $candidates = $collection;
+        }
+
+        shuffle($candidates);
+        $windowList = array_slice($candidates, 0, 36);
+
+        $lat = isset($coords['lat']) && is_numeric($coords['lat']) ? (float) $coords['lat'] : null;
+        $lon = isset($coords['lon']) && is_numeric($coords['lon']) ? (float) $coords['lon'] : null;
+        $cityLabel = '';
+
+        if ($lat === null || $lon === null || $lat < -90 || $lat > 90 || $lon < -180 || $lon > 180) {
+            $lat = null;
+            $lon = null;
+            $rawIp = '';
+            if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+                $parts = explode(',', (string) $_SERVER['HTTP_X_FORWARDED_FOR']);
+                $rawIp = trim($parts[0]);
+            } elseif (!empty($_SERVER['REMOTE_ADDR'])) {
+                $rawIp = trim((string) $_SERVER['REMOTE_ADDR']);
+            }
+            $isPrivate = ($rawIp === '' || $rawIp === '::1' || strpos($rawIp, '127.') === 0 || strpos($rawIp, '10.') === 0 || strpos($rawIp, '192.168.') === 0);
+            $ipUrl = $isPrivate ? 'https://ipwho.is/' : ('https://ipwho.is/' . rawurlencode($rawIp));
+            $ipRes = httpMultiGet([['url' => $ipUrl]], 3);
+            if (!empty($ipRes[0]['body']) && (int) ($ipRes[0]['status'] ?? 0) === 200) {
+                $ipJson = json_decode($ipRes[0]['body'], true);
+                if (is_array($ipJson) && ($ipJson['success'] ?? true) !== false && isset($ipJson['latitude'], $ipJson['longitude'])) {
+                    $lat = (float) $ipJson['latitude'];
+                    $lon = (float) $ipJson['longitude'];
+                    $cityParts = array_filter([trim((string) ($ipJson['city'] ?? '')), trim((string) ($ipJson['region'] ?? ''))]);
+                    $cityLabel = implode(' ', array_slice($cityParts, 0, 2));
+                }
+            }
+        } else {
+            $geoUrl = 'https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' . rawurlencode((string) $lat) . '&longitude=' . rawurlencode((string) $lon) . '&localityLanguage=zh';
+            $geoRes = httpMultiGet([['url' => $geoUrl]], 2);
+            if (!empty($geoRes[0]['body']) && (int) ($geoRes[0]['status'] ?? 0) === 200) {
+                $geoJson = json_decode($geoRes[0]['body'], true);
+                if (is_array($geoJson)) {
+                    $c1 = trim((string) ($geoJson['city'] ?? $geoJson['locality'] ?? ''));
+                    $c2 = trim((string) ($geoJson['principalSubdivision'] ?? ''));
+                    $cityLabel = implode(' ', array_slice(array_filter([$c1, $c2]), 0, 2));
+                }
+            }
+        }
+
+        $weatherSummary = '未知天气';
+        if ($lat !== null && $lon !== null) {
+            $wUrl = 'https://api.open-meteo.com/v1/forecast?latitude=' . rawurlencode((string) $lat) . '&longitude=' . rawurlencode((string) $lon) . '&current=temperature_2m,weather_code,is_day&timezone=auto';
+            $wRes = httpMultiGet([['url' => $wUrl]], 3);
+            if (!empty($wRes[0]['body']) && (int) ($wRes[0]['status'] ?? 0) === 200) {
+                $wJson = json_decode($wRes[0]['body'], true);
+                $current = is_array($wJson['current'] ?? null) ? $wJson['current'] : [];
+                $code = isset($current['weather_code']) ? (int) $current['weather_code'] : null;
+                $temp = isset($current['temperature_2m']) && is_numeric($current['temperature_2m']) ? round((float) $current['temperature_2m']) . '°C' : '';
+                $wText = '微风多云';
+                if ($code === null) $wText = '气象平稳';
+                elseif ($code === 0) $wText = '晴朗';
+                elseif ($code <= 2) $wText = '少云';
+                elseif ($code === 3) $wText = '阴天';
+                elseif ($code === 45 || $code === 48) $wText = '有雾';
+                elseif ($code >= 51 && $code <= 57) $wText = '细雨微蒙';
+                elseif (($code >= 61 && $code <= 67) || ($code >= 80 && $code <= 82)) $wText = '雨天';
+                elseif (($code >= 71 && $code <= 77) || $code === 85 || $code === 86) $wText = '降雪';
+                elseif ($code >= 95) $wText = '雷阵雨';
+                $weatherSummary = implode(' · ', array_filter([$wText, $temp]));
+            }
+        }
+
+        $candidateLines = [];
+        foreach ($windowList as $item) {
+            $id = (string) ($item['id'] ?? '');
+            $t = (string) ($item['title'] ?? '');
+            $a = (string) ($item['artist'] ?? '');
+            $y = !empty($item['year']) ? (string) $item['year'] : '未知';
+            $g = !empty($item['genre']) ? (string) $item['genre'] : '未分类';
+            $p = (int) ($item['playCount'] ?? 0);
+            $tags = !empty($item['moodTags']) && is_array($item['moodTags'])
+                ? ', 标签:' . implode('/', array_slice($item['moodTags'], 0, 4))
+                : '';
+            $candidateLines[] = "- id=\"{$id}\" | 《{$t}》 / {$a} ({$y}, {$g}, 已听{$p}次{$tags})";
+        }
+
+        $randomNonce = mt_rand(1, 9999);
+        $promptText = implode("\n", [
+            '请作为私人黑胶唱盘主理人，结合下方静默采集的此时此刻环境线索，从用户的真实藏品池中【带一点随缘与随机感地】挑出 1 张最适合当下播放的黑胶唱片。',
+            "随机种子 #{$randomNonce}：请避免每次只选播放次数最高的唱片，多兼顾氛围契合度与被冷落的好碟。",
+            '',
+            '【此时环境线索（仅供你内部把握氛围，禁止直接复述规则）】',
+            '- 当地时间：' . ($clientContext['localTime'] ?? '未知') . ' (' . ($clientContext['weekday'] ?? '') . ' · ' . ($clientContext['timeOfDay'] ?? '') . ')',
+            '- 时区：' . ($clientContext['timezone'] ?? '未知'),
+            '- 节气与节假日：' . ($clientContext['solarTerm'] ?? '') . ' / ' . ($clientContext['holiday'] ?? ''),
+            '- 所在城市参考：' . ($cityLabel !== '' ? $cityLabel : '未知区域'),
+            '- 实时天气：' . $weatherSummary,
+            '',
+            '【藏品候选池】',
+            implode("\n", $candidateLines),
+            '',
+            '输出要求：',
+            '1. selectedId 必须严格等于上述某一行的 id 字符串。',
+            '2. blurb 用 1 句自然有画面感的中文短句（14~32字），营造此刻放唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。',
+        ]);
+
+        if ($ext !== null) {
+            $parsedPick = callExternalAiForJson(
+                $ext,
+                '你是黑胶私人选碟主理人。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。',
+                [['text' => $promptText]],
+                '{"selectedId":"候选列表里的id","blurb":"此刻放一张适合慢慢落针的唱片。"}'
+            );
+        } else {
+            $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
+                'systemInstruction' => [
+                    'parts' => [['text' => '你是黑胶私人选碟主理人。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程或代码块。']]
+                ],
+                'contents' => [['role' => 'user', 'parts' => [['text' => $promptText]]]],
+                'generationConfig' => [
+                    'temperature' => 0.9,
+                    'thinkingConfig' => ['thinkingLevel' => 'LOW'],
+                    'responseMimeType' => 'application/json',
+                    'responseSchema' => [
+                        'type' => 'OBJECT',
+                        'properties' => [
+                            'selectedId' => ['type' => 'STRING', 'description' => '必须严格等于候选列表中的某一个 id'],
+                            'blurb' => ['type' => 'STRING', 'description' => '一句14到32字的中文氛围短句，不透露天气参数、定位或推荐方法'],
+                        ],
+                        'required' => ['selectedId', 'blurb'],
+                    ],
+                ],
+            ], 3, 22);
+            $parsedPick = parseModelJson($aiRes['text']);
+        }
+
+        $selectedId = (string) ($parsedPick['selectedId'] ?? '');
+        $matched = null;
+        foreach ($windowList as $item) {
+            if ((string) ($item['id'] ?? '') === $selectedId) {
+                $matched = $item;
+                break;
+            }
+        }
+        if ($matched === null) {
+            foreach ($candidates as $item) {
+                if ((string) ($item['id'] ?? '') === $selectedId) {
+                    $matched = $item;
+                    break;
+                }
+            }
+        }
+        if ($matched === null) {
+            $matched = $windowList[0];
+        }
+
+        $blurb = trim((string) ($parsedPick['blurb'] ?? ''));
+        if ($blurb === '') {
+            $blurb = '此刻正好适合给转盘落针，听一段不赶时间的音乐。';
+        }
+
+        sendJson([
+            'selectedId' => (string) ($matched['id'] ?? ''),
+            'blurb' => $blurb,
+        ]);
     }
 
     // 4. Album Search Summary
@@ -1929,7 +2248,7 @@ try {
                 '{"headline":"一句话定位","overview":"2到3句发行背景","pressingNotes":"压片与音质特点","listeningGuide":"聆听建议"}'
             );
         } else {
-            $aiRes = callGeminiWithRetry($apiKey, PRIMARY_MODEL_ID, [
+            $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
                 'systemInstruction' => [
                     'parts' => [['text' => '你是黑胶唱片百科与检索编辑。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程或 markdown 代码块。']]
                 ],

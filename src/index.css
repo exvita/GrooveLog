@@ -229,6 +229,52 @@ html[data-color-mode="dark"] .bg-\[\#D1D5DB\] {
   background-color: #4b5563;
 }
 
+/* Custom Background Glass & Frost Contrast Refinement */
+html[data-has-bg="true"] .bg-white {
+  background-color: color-mix(in srgb, var(--gl-surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html[data-has-bg="true"][data-color-mode="dark"] .bg-white {
+  background-color: color-mix(in srgb, var(--gl-surface) 82%, transparent);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-has-bg="true"] .bg-\[\#F6F7F8\],
+html[data-has-bg="true"] .bg-\[\#F9FAFB\] {
+  background-color: color-mix(in srgb, var(--gl-surface-alt) 84%, transparent);
+}
+
+html[data-color-mode="dark"] article.bg-white,
+html[data-color-mode="dark"] .rounded-2xl.bg-white {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Physical Vinyl Cardboard Sleeve Spine Crease & Edge Highlight */
+.gl-sleeve-frame {
+  position: relative;
+}
+
+.gl-sleeve-frame::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.24) 0px,
+    rgba(255, 255, 255, 0.14) 3px,
+    rgba(0, 0, 0, 0.1) 6px,
+    rgba(255, 255, 255, 0.04) 10px,
+    transparent 18px
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.16);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -238,21 +284,32 @@ html[data-color-mode="dark"] .bg-\[\#D1D5DB\] {
 }
 
 @keyframes vinylSpin {
-  from {
+  0% {
     transform: rotate(0deg);
   }
-  to {
+  100% {
+    transform: rotate(1080deg);
+  }
+}
+
+@keyframes vinylSpinGentle {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
     transform: rotate(360deg);
   }
 }
 
 .animate-vinyl-spin {
-  animation: vinylSpin 1.1s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: vinylSpin 2.4s cubic-bezier(0.32, 0.08, 0.24, 1) forwards;
+  transform-origin: center center;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-vinyl-spin {
-    animation: none;
+    animation: vinylSpinGentle 2.4s ease-in-out forwards;
   }
 }
 

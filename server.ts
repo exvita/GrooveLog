@@ -2,6 +2,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
 import express from "express";
 import type { Request, Response } from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -15,11 +16,15 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_ID = "gemini-3.5-flash-lite";
 const FALLBACK_MODEL_ID = "gemini-3.1-flash-lite";
-const RECOMMEND_MODEL_ID = "gemini-4-hydrogen";
 
 function getRequestApiKey(req?: Request): string {
   const headerKey = req?.header("x-gemini-api-key")?.trim();
   return headerKey || process.env.GEMINI_API_KEY || "";
+}
+
+function getRequestGeminiModel(req?: Request): string {
+  const headerModel = req?.header("x-gemini-model")?.trim();
+  return headerModel || MODEL_ID;
 }
 
 interface ExternalAiConfig {
@@ -27,6 +32,7 @@ interface ExternalAiConfig {
   baseUrl: string;
   model: string;
   apiKey: string;
+  safetyIdentifier?: string;
 }
 
 function getExternalAiConfig(req?: Request): ExternalAiConfig | null {
@@ -34,13 +40,14 @@ function getExternalAiConfig(req?: Request): ExternalAiConfig | null {
   const apiKey = req?.header("x-ai-api-key")?.trim();
   const baseUrl = req?.header("x-ai-base-url")?.trim().replace(/\/+$/, "");
   const model = req?.header("x-ai-model")?.trim();
+  const safetyIdentifier = req?.header("x-ai-safety-id")?.trim().slice(0, 128) || "";
   if (
     (provider === "openai_compatible" || provider === "anthropic") &&
     apiKey &&
     baseUrl &&
     model
   ) {
-    return { provider, baseUrl, model, apiKey };
+    return { provider, baseUrl, model, apiKey, safetyIdentifier };
   }
   return null;
 }
@@ -76,6 +83,7 @@ async function callExternalAiForJson<T>(
     });
 
     const endpoint = `${ext.baseUrl.replace(/\/chat\/completions$/i, "")}/chat/completions`;
+    const isKadoEndpoint = /kado\.so/i.test(ext.baseUrl);
     const makeRequest = async (useResponseFormat: boolean) => {
       const payload: Record<string, unknown> = {
         model: ext.model,
@@ -85,6 +93,9 @@ async function callExternalAiForJson<T>(
         ],
         temperature: 0.3,
       };
+      if (isKadoEndpoint) {
+        payload.safety_identifier = ext.safetyIdentifier || "usr_groovelog_stable_default";
+      }
       if (useResponseFormat) {
         payload.response_format = { type: "json_object" };
       }
@@ -102,7 +113,7 @@ async function callExternalAiForJson<T>(
     let res = await makeRequest(true);
     if (res.status === 400) {
       const errTxt = await res.text();
-      if (/response_format|json_object/i.test(errTxt)) {
+      if (/response_format|json_object|structured_outputs/i.test(errTxt)) {
         res = await makeRequest(false);
       } else {
         throw new Error(`外部接口错误（HTTP ${res.status}）：${errTxt.slice(0, 260)}`);
@@ -226,13 +237,7 @@ async function generateContentWithRetry(
   maxAttempts = 3
 ) {
   let lastError: unknown;
-  const candidateModels = Array.from(
-    new Set(
-      params.model === RECOMMEND_MODEL_ID
-        ? [params.model, MODEL_ID, FALLBACK_MODEL_ID]
-        : [params.model, FALLBACK_MODEL_ID]
-    )
-  );
+  const candidateModels = Array.from(new Set([params.model, FALLBACK_MODEL_ID]));
   let modelIdx = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -277,9 +282,22 @@ async function generateContentWithRetry(
   throw lastError;
 }
 
+function stripThinkingBlocks(raw: string): string {
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (/<think>/i.test(text)) {
+    const braceIdx = text.indexOf("{");
+    if (braceIdx !== -1) {
+      text = text.slice(braceIdx);
+    } else {
+      text = text.replace(/<think>[\s\S]*/gi, "").trim();
+    }
+  }
+  return text;
+}
+
 function parseModelJson<T>(rawText: string | undefined): T {
-  const cleaned = (rawText ?? "{}")
-    .trim()
+  const withoutThink = stripThinkingBlocks(rawText ?? "{}");
+  const cleaned = withoutThink
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
@@ -1568,7 +1586,7 @@ async function startServer() {
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, X-Gemini-Api-Key, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key"
+      "Content-Type, X-Gemini-Api-Key, X-Gemini-Model, X-AI-Provider, X-AI-Base-Url, X-AI-Model, X-AI-Api-Key, X-AI-Safety-Id"
     );
     if (req.method === "OPTIONS") {
       res.status(204).end();
@@ -1578,6 +1596,99 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: "12mb" }));
+
+  const ephemeralPosters = new Map<
+    string,
+    { buffer: Buffer; filename: string; createdAt: number }
+  >();
+  const POSTER_TTL_MS = 120_000;
+
+  function cleanupExpiredPosters() {
+    const now = Date.now();
+    for (const [key, entry] of ephemeralPosters.entries()) {
+      if (now - entry.createdAt > POSTER_TTL_MS) {
+        ephemeralPosters.delete(key);
+      }
+    }
+    while (ephemeralPosters.size > 16) {
+      const oldestKey = ephemeralPosters.keys().next().value;
+      if (!oldestKey) break;
+      ephemeralPosters.delete(oldestKey);
+    }
+  }
+
+  function sanitizePosterFilename(raw: unknown): string {
+    const base = String(raw || "groovelog-poster.png")
+      .replace(/[/\\?%*:|"<>]/g, "-")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 96);
+    const nonEmpty = base || "groovelog-poster";
+    return nonEmpty.toLowerCase().endsWith(".png") ? nonEmpty : `${nonEmpty}.png`;
+  }
+
+  app.post("/api/poster/prepare", (req: Request, res: Response) => {
+    try {
+      const rawData = typeof req.body?.imageBase64 === "string" ? req.body.imageBase64.trim() : "";
+      if (!rawData) {
+        res.status(400).json({ error: "缺少 PNG 图片数据。" });
+        return;
+      }
+      const b64 = rawData.includes(",") ? rawData.split(",", 2)[1] || "" : rawData;
+      const buffer = Buffer.from(b64, "base64");
+      // Verify PNG magic signature (89 50 4E 47 0D 0A 1A 0A)
+      if (
+        buffer.length < 16 ||
+        buffer.length > 12 * 1024 * 1024 ||
+        buffer[0] !== 0x89 ||
+        buffer[1] !== 0x50 ||
+        buffer[2] !== 0x4e ||
+        buffer[3] !== 0x47
+      ) {
+        res.status(400).json({ error: "仅支持有效 PNG 图片数据。" });
+        return;
+      }
+      cleanupExpiredPosters();
+      const token = crypto.randomBytes(16).toString("hex");
+      const filename = sanitizePosterFilename(req.body?.filename);
+      ephemeralPosters.set(token, { buffer, filename, createdAt: Date.now() });
+      res.json({
+        token,
+        filename,
+        downloadUrl: `/api/poster/file?token=${token}&disposition=attachment`,
+        viewUrl: `/api/poster/file?token=${token}&disposition=inline`,
+      });
+    } catch {
+      res.status(500).json({ error: "准备下载链接失败。" });
+    }
+  });
+
+  app.get("/api/poster/file", (req: Request, res: Response) => {
+    cleanupExpiredPosters();
+    const token = typeof req.query.token === "string" ? req.query.token.trim() : "";
+    if (!/^[a-f0-9]{16,64}$/.test(token)) {
+      res.status(400).json({ error: "无效的海报下载凭证。" });
+      return;
+    }
+    const entry = ephemeralPosters.get(token);
+    if (!entry) {
+      res.status(404).json({ error: "海报下载链接已过期，请重新点击下载。" });
+      return;
+    }
+    const disposition = req.query.disposition === "inline" ? "inline" : "attachment";
+    const asciiFallback = entry.filename.replace(/[^\x20-\x7e]/g, "_");
+    const encodedName = encodeURIComponent(entry.filename);
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Content-Length", String(entry.buffer.length));
+    res.setHeader(
+      "Content-Disposition",
+      `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`
+    );
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.end(entry.buffer);
+  });
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -1711,7 +1822,7 @@ async function startServer() {
       } else {
         const ai = getGeminiClient(req);
         const response = await generateContentWithRetry(ai, {
-          model: MODEL_ID,
+          model: getRequestGeminiModel(req),
           contents: {
             parts: [
               {
@@ -1977,7 +2088,7 @@ async function startServer() {
             });
           } else {
             const response = await generateContentWithRetry(ai!, {
-              model: MODEL_ID,
+              model: getRequestGeminiModel(req),
               contents: promptText,
               config: {
                 systemInstruction:
@@ -2175,7 +2286,7 @@ async function startServer() {
             });
           } else {
             const response = await generateContentWithRetry(ai!, {
-              model: MODEL_ID,
+              model: getRequestGeminiModel(req),
               contents: { parts },
               config: {
                 systemInstruction:
@@ -2336,7 +2447,7 @@ async function startServer() {
         });
       } else {
         const response = await generateContentWithRetry(ai!, {
-          model: RECOMMEND_MODEL_ID,
+          model: getRequestGeminiModel(req),
           contents: promptText,
           config: {
             systemInstruction:
@@ -2399,6 +2510,239 @@ async function startServer() {
         return;
       }
       res.json(parsed);
+    } catch (err) {
+      const { status, message } = extractApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // 3b. 天时地利氛围随机点碟（后台静默整合天气/位置/时间/节气/节假日，随机选出一张并隐藏推荐方法）
+  app.post("/api/vinyl/ambient-pick", async (req: Request, res: Response) => {
+    try {
+      const { collection, excludeIds, coords, clientContext } = req.body as {
+        collection?: Array<{
+          id: string;
+          title: string;
+          artist: string;
+          year?: string;
+          genre?: string;
+          moodTags?: string[];
+          playCount?: number;
+          lastPlayedAt?: number | null;
+        }>;
+        excludeIds?: string[];
+        coords?: { lat?: number; lon?: number } | null;
+        clientContext?: {
+          localTime?: string;
+          weekday?: string;
+          timeOfDay?: string;
+          solarTerm?: string;
+          holiday?: string;
+          timezone?: string;
+        };
+      };
+
+      if (!Array.isArray(collection) || collection.length === 0) {
+        res.status(400).json({ error: "请先在藏品库中收录至少一张黑胶唱片。" });
+        return;
+      }
+
+      const excludeSet = new Set(Array.isArray(excludeIds) ? excludeIds : []);
+      let candidates = collection.filter((item) => !excludeSet.has(item.id));
+      if (candidates.length === 0) {
+        candidates = [...collection];
+      }
+
+      // Shuffle candidates for true randomness before passing a window to AI
+      const shuffled = [...candidates];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      const windowList = shuffled.slice(0, 36);
+
+      // Silent geolocation & weather enrichment (best-effort, non-blocking)
+      let lat = typeof coords?.lat === "number" ? coords.lat : NaN;
+      let lon = typeof coords?.lon === "number" ? coords.lon : NaN;
+      let cityLabel = "";
+
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        lat < -90 ||
+        lat > 90 ||
+        lon < -180 ||
+        lon > 180
+      ) {
+        try {
+          const forwarded = (req.header("x-forwarded-for") || "").split(",")[0].trim();
+          const rawIp = forwarded || req.ip || "";
+          const isPrivateIp =
+            !rawIp ||
+            rawIp === "::1" ||
+            rawIp.startsWith("127.") ||
+            rawIp.startsWith("10.") ||
+            rawIp.startsWith("192.168.") ||
+            rawIp.startsWith("::ffff:127.");
+          const ipLookupUrl = isPrivateIp
+            ? "https://ipwho.is/"
+            : `https://ipwho.is/${encodeURIComponent(rawIp.replace(/^::ffff:/, ""))}`;
+          const ipRes = await fetch(ipLookupUrl, { signal: AbortSignal.timeout(2200) });
+          if (ipRes.ok) {
+            const ipData = (await ipRes.json()) as {
+              success?: boolean;
+              city?: string;
+              region?: string;
+              country?: string;
+              latitude?: number;
+              longitude?: number;
+            };
+            if (ipData.success !== false && typeof ipData.latitude === "number" && typeof ipData.longitude === "number") {
+              lat = ipData.latitude;
+              lon = ipData.longitude;
+              cityLabel = [ipData.city, ipData.region, ipData.country].filter(Boolean).slice(0, 2).join(" ");
+            }
+          }
+        } catch {
+          // Ignore silent IP lookup errors
+        }
+      } else {
+        try {
+          const geoRes = await fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`,
+            { signal: AbortSignal.timeout(2000) }
+          );
+          if (geoRes.ok) {
+            const geoData = (await geoRes.json()) as {
+              city?: string;
+              locality?: string;
+              principalSubdivision?: string;
+            };
+            cityLabel = [geoData.city || geoData.locality, geoData.principalSubdivision]
+              .filter(Boolean)
+              .slice(0, 2)
+              .join(" ");
+          }
+        } catch {
+          // Ignore reverse-geocode failure
+        }
+      }
+
+      let weatherSummary = "未知天气";
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        try {
+          const wRes = await fetch(
+            `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,is_day&timezone=auto`,
+            { signal: AbortSignal.timeout(2500) }
+          );
+          if (wRes.ok) {
+            const wData = (await wRes.json()) as {
+              current?: { temperature_2m?: number; weather_code?: number; is_day?: number };
+            };
+            const code = wData.current?.weather_code;
+            const temp = wData.current?.temperature_2m;
+            const codeMap = (c?: number) => {
+              if (c === undefined) return "气象平稳";
+              if (c === 0) return "晴朗";
+              if (c <= 2) return "少云";
+              if (c === 3) return "阴天";
+              if (c === 45 || c === 48) return "有雾";
+              if (c >= 51 && c <= 57) return "细雨微蒙";
+              if ((c >= 61 && c <= 67) || (c >= 80 && c <= 82)) return "雨天";
+              if ((c >= 71 && c <= 77) || c === 85 || c === 86) return "降雪";
+              if (c >= 95) return "雷阵雨";
+              return "微风多云";
+            };
+            const tempText = typeof temp === "number" ? `${Math.round(temp)}°C` : "";
+            weatherSummary = [codeMap(code), tempText].filter(Boolean).join(" · ");
+          }
+        } catch {
+          // Ignore silent weather failure
+        }
+      }
+
+      const ext = getExternalAiConfig(req);
+      const ai = ext ? null : getGeminiClient(req);
+
+      const candidateLines = windowList
+        .map(
+          (item) =>
+            `- id="${item.id}" | 《${item.title}》 / ${item.artist} (${item.year || "未知"}, ${item.genre || "未分类"}, 已听${item.playCount || 0}次${item.moodTags?.length ? `, 标签:${item.moodTags.slice(0, 4).join("/")}` : ""})`
+        )
+        .join("\n");
+
+      const ctx = clientContext || {};
+      const randomNonce = Math.floor(Math.random() * 10000);
+      const promptText = [
+        "请作为私人黑胶唱盘主理人，结合下方静默采集的此时此刻环境线索，从用户的真实藏品池中【带一点随缘与随机感地】挑出 1 张最适合当下播放的黑胶唱片。",
+        `随机种子 #${randomNonce}：请避免每次只选播放次数最高的唱片，多兼顾氛围契合度与被冷落的好碟。`,
+        "",
+        "【此时环境线索（仅供你内部把握氛围，禁止直接复述规则）】",
+        `- 当地时间：${ctx.localTime || "未知"} (${ctx.weekday || ""} · ${ctx.timeOfDay || ""})`,
+        `- 时区：${ctx.timezone || "未知"}`,
+        `- 节气与节假日：${ctx.solarTerm || ""} / ${ctx.holiday || ""}`,
+        `- 所在城市参考：${cityLabel || "未知区域"}`,
+        `- 实时天气：${weatherSummary}`,
+        "",
+        "【藏品候选池】",
+        candidateLines,
+        "",
+        "输出要求：",
+        "1. selectedId 必须严格等于上述某一行的 id 字符串。",
+        "2. blurb 用 1 句自然有画面感的中文短句（14~32字），营造此刻放唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。",
+      ].join("\n");
+
+      let parsed: { selectedId?: string; blurb?: string };
+      if (ext) {
+        parsed = await callExternalAiForJson<{ selectedId?: string; blurb?: string }>(ext, {
+          systemInstruction:
+            "你是黑胶私人选碟主理人。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。",
+          parts: [{ text: promptText }],
+          schemaExample: '{"selectedId":"候选列表里的id","blurb":"此刻放一张适合慢慢落针的唱片。"}',
+        });
+      } else {
+        const response = await generateContentWithRetry(ai!, {
+          model: getRequestGeminiModel(req),
+          contents: promptText,
+          config: {
+            systemInstruction:
+              "你是黑胶私人选碟主理人。严格按照 responseSchema 输出合法 JSON，禁止输出思考过程或代码块。",
+            temperature: 0.9,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                selectedId: {
+                  type: Type.STRING,
+                  description: "必须严格等于候选列表中的某一个 id",
+                },
+                blurb: {
+                  type: Type.STRING,
+                  description: "一句14到32字的中文氛围短句，不透露天气参数、定位或推荐方法",
+                },
+              },
+              required: ["selectedId", "blurb"],
+            },
+          },
+        });
+        parsed = parseModelJson<{ selectedId?: string; blurb?: string }>(response.text);
+      }
+
+      const matched =
+        windowList.find((c) => c.id === parsed.selectedId) ||
+        candidates.find((c) => c.id === parsed.selectedId) ||
+        windowList[0];
+
+      const cleanBlurb =
+        typeof parsed.blurb === "string" && parsed.blurb.trim()
+          ? parsed.blurb.trim()
+          : "此刻正好适合给转盘落针，听一段不赶时间的音乐。";
+
+      res.json({
+        selectedId: matched.id,
+        blurb: cleanBlurb,
+      });
     } catch (err) {
       const { status, message } = extractApiError(err);
       res.status(status).json({ error: message });
@@ -2494,7 +2838,7 @@ async function startServer() {
       } else {
         const ai = getGeminiClient(req);
         const response = await generateContentWithRetry(ai, {
-          model: MODEL_ID,
+          model: getRequestGeminiModel(req),
           contents: promptText,
           config: {
             systemInstruction:

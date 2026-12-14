@@ -86,6 +86,18 @@ export function VinylDiscGraphic({
       {/* Specular diagonal sheen */}
       <circle cx="60" cy="60" r="56" fill={`url(#sheen-${uid})`} />
 
+      {/* Asymmetric vinyl light-reflection wedges so turntable rotation is clearly visible */}
+      <path
+        d="M60 60 L108 32 A55 55 0 0 1 112 52 Z"
+        fill="#FFFFFF"
+        fillOpacity={isTranslucent ? 0.26 : 0.22}
+      />
+      <path
+        d="M60 60 L12 88 A55 55 0 0 1 8 68 Z"
+        fill="#FFFFFF"
+        fillOpacity={isTranslucent ? 0.24 : 0.19}
+      />
+
       {/* Concentric vinyl grooves */}
       {[52, 47, 42, 37, 32, 27].map((r) => (
         <circle
@@ -130,6 +142,22 @@ export function VinylDiscGraphic({
         strokeWidth="0.6"
         strokeOpacity="0.25"
       />
+      {/* Asymmetric label printed arc + dot */}
+      <path
+        d="M 51 51 A 12.5 12.5 0 0 1 69 51"
+        fill="none"
+        stroke={preset.rimHex}
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeOpacity="0.48"
+      />
+      <circle
+        cx="60"
+        cy="71"
+        r="1.6"
+        fill={preset.rimHex}
+        fillOpacity="0.48"
+      />
 
       {/* Center spindle hole */}
       <circle
@@ -153,6 +181,7 @@ interface CoverWithHalfVinylProps {
   onChangeColor?: (nextColorId: string) => void;
   sizeClassName?: string;
   editable?: boolean;
+  spinning?: boolean;
 }
 
 /**
@@ -167,6 +196,7 @@ export function CoverWithHalfVinyl({
   onChangeColor,
   sizeClassName = "w-32 h-32 sm:w-36 sm:h-36",
   editable = true,
+  spinning = false,
 }: CoverWithHalfVinylProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const activePreset = getDiscColorPreset(discColor || DEFAULT_DISC_COLOR_ID);
@@ -176,7 +206,9 @@ export function CoverWithHalfVinyl({
       <div className="inline-flex items-center">
         {/* Square album sleeve */}
         <div
-          className={`${sizeClassName} shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] relative z-10 shadow-xs`}
+          className={`${sizeClassName} shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] relative z-10 shadow-xs gl-sleeve-frame transition-transform duration-300 ${
+            spinning ? "-translate-x-1.5" : ""
+          }`}
         >
           <CoverImage
             src={coverImage}
@@ -201,17 +233,21 @@ export function CoverWithHalfVinyl({
               : `盘面颜色：${activePreset.label}`
           }
           aria-label={`盘面颜色：${activePreset.label}${editable && onChangeColor ? "，点击更改盘面颜色" : ""}`}
-          className={`group relative -ml-14 sm:-ml-16 w-28 h-28 sm:w-32 sm:h-32 shrink-0 flex items-center justify-end transition-transform ${
+          className={`group relative -ml-14 sm:-ml-16 w-28 h-28 sm:w-32 sm:h-32 shrink-0 flex items-center justify-end transition-transform duration-300 ${
+            spinning ? "translate-x-2" : ""
+          } ${
             editable && onChangeColor
               ? "cursor-pointer hover:translate-x-1.5 active:scale-[0.98]"
               : "cursor-default"
           }`}
         >
-          <VinylDiscGraphic
-            preset={activePreset}
-            size={128}
-            className="w-full h-full drop-shadow-sm"
-          />
+          <div className={`w-full h-full ${spinning ? "animate-vinyl-spin" : ""}`}>
+            <VinylDiscGraphic
+              preset={activePreset}
+              size={128}
+              className="w-full h-full drop-shadow-sm"
+            />
+          </div>
         </button>
       </div>
 

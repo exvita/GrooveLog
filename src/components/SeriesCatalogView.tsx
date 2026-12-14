@@ -32,7 +32,7 @@ import {
   isVariousArtists,
   normalizeSeriesKey,
 } from "../lib/db";
-import { compressImageFile } from "../lib/imageUtils";
+import { compressImageFile, convertDataUrlToSquareWebp } from "../lib/imageUtils";
 import type {
   SeriesProfile,
   SeriesVolumeItem,
@@ -288,8 +288,19 @@ export function SeriesCatalogView({
   const [shelfLinkSearch, setShelfLinkSearch] = useState("");
   const [isEditingTotalVols, setIsEditingTotalVols] = useState(false);
   const [totalVolsDraft, setTotalVolsDraft] = useState("");
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [seriesNameDraft, setSeriesNameDraft] = useState("");
+  const [curatorDraft, setCuratorDraft] = useState("");
+  const [eraStyleDraft, setEraStyleDraft] = useState("");
+  const [overviewDraft, setOverviewDraft] = useState("");
+  const [profileEditError, setProfileEditError] = useState<string | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [coverImageDraft, setCoverImageDraft] = useState("");
+  const [coverFeedback, setCoverFeedback] = useState<string | null>(null);
+  const [isProcessingCover, setIsProcessingCover] = useState(false);
 
   const coverUploadRef = useRef<HTMLInputElement>(null);
+  const seriesEditCoverUploadRef = useRef<HTMLInputElement>(null);
 
   const compilationVinyls = useMemo(
     () => vinyls.filter((v) => isCompilationVinyl(v)),
@@ -466,6 +477,7 @@ export function SeriesCatalogView({
 
   // Find a representative cover image for the active target
   const activeCoverImage = useMemo(() => {
+    if (activeProfile?.coverImage) return activeProfile.coverImage;
     if (selectedSeriesTarget?.coverImage) return selectedSeriesTarget.coverImage;
     if (activeProfile) {
       const owned = vinyls.find(
@@ -492,6 +504,9 @@ export function SeriesCatalogView({
     setCopyVolKey("");
     setIsEditingTotalVols(false);
     setTotalVolsDraft("");
+    setIsEditingProfile(false);
+    setProfileEditError(null);
+    setCoverFeedback(null);
     if (!selectedSeriesTarget) return;
     if (!activeProfile) {
       void fetchSeriesProfile(selectedSeriesTarget, Boolean(rawCachedSeries));
@@ -605,6 +620,8 @@ export function SeriesCatalogView({
           : [],
         customTotalVolumes:
           forceRefresh && rawCachedSeries ? rawCachedSeries.customTotalVolumes : undefined,
+        coverImage:
+          forceRefresh && rawCachedSeries ? rawCachedSeries.coverImage : undefined,
         updatedAt: Date.now(),
       };
 
@@ -973,6 +990,84 @@ export function SeriesCatalogView({
     setTotalVolsDraft("");
   }
 
+  function openEditSeriesForm(profile: SeriesProfile) {
+    setProfileEditError(null);
+    setCoverFeedback(null);
+    setCoverImageDraft(profile.coverImage || "");
+    setSeriesNameDraft(profile.seriesName);
+    setCuratorDraft(profile.curatorOrLabel || "");
+    setEraStyleDraft(profile.eraAndStyle || "");
+    setOverviewDraft((profile.overview || []).join("\n\n"));
+    setIsEditingProfile(true);
+  }
+
+  async function handleUploadSeriesCover(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setIsProcessingCover(true);
+    setCoverFeedback(null);
+    try {
+      const compressed = await compressImageFile(file);
+      const webpCover = await convertDataUrlToSquareWebp(compressed.dataUrl, 800, 0.84);
+      setCoverImageDraft(webpCover);
+      setCoverFeedback("已载入新主图（800×800 WebP），点击底部「保存系列档案」即可生效");
+    } catch (err) {
+      setCoverFeedback(
+        err instanceof Error ? err.message : "图片处理失败，请更换一张照片。"
+      );
+    } finally {
+      setIsProcessingCover(false);
+    }
+  }
+
+  async function handleSaveSeriesProfileEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!activeProfile) return;
+    const cleanedName = seriesNameDraft.trim();
+    if (!cleanedName) {
+      setProfileEditError("请填写系列名称。");
+      return;
+    }
+    const cleanedOverview = overviewDraft
+      .split(/\r?\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (cleanedOverview.length === 0) {
+      setProfileEditError("请至少保留一段系列企划背景与封面特征描述。");
+      return;
+    }
+
+    setProfileEditError(null);
+    setIsSavingProfile(true);
+    try {
+      const updatedProfile: SeriesProfile = {
+        ...activeProfile,
+        seriesName: cleanedName,
+        curatorOrLabel: curatorDraft.trim(),
+        eraAndStyle: eraStyleDraft.trim(),
+        coverImage: coverImageDraft || undefined,
+        overview: cleanedOverview,
+        updatedAt: Date.now(),
+      };
+      await onSaveSeriesProfile(updatedProfile);
+      setIsEditingProfile(false);
+      setCoverFeedback(null);
+      if (selectedSeriesTarget && cleanedName !== selectedSeriesTarget.seriesName) {
+        onSelectSeriesTarget({
+          ...selectedSeriesTarget,
+          seriesName: cleanedName,
+        });
+      }
+    } catch (err) {
+      setProfileEditError(
+        err instanceof Error ? err.message : "保存系列资料失败，请重试。"
+      );
+    } finally {
+      setIsSavingProfile(false);
+    }
+  }
+
   const visibleRows = useMemo(() => {
     const filtered =
       tableFilter === "owned"
@@ -1045,26 +1140,48 @@ export function SeriesCatalogView({
 
           <div className="flex items-center gap-2 flex-wrap">
             {activeProfile && (
-              <button
-                type="button"
-                disabled={isLoading}
-                onClick={() =>
-                  void fetchSeriesProfile(
-                    {
-                      ...selectedSeriesTarget,
-                      seriesName: activeProfile.seriesName,
-                      coverImage: activeCoverImage || selectedSeriesTarget.coverImage,
-                    },
-                    true
-                  )
-                }
-                className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`}
-                />
-                <span>重新识图刷新表格</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isEditingProfile) {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    } else {
+                      openEditSeriesForm(activeProfile);
+                    }
+                  }}
+                  className={`min-h-[44px] px-3.5 py-2 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                    isEditingProfile
+                      ? "border-[#2557D6] bg-[#EEF4FF] text-[#2557D6]"
+                      : "border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-[#111318]"
+                  }`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{isEditingProfile ? "收起编辑" : "编辑系列"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={() =>
+                    void fetchSeriesProfile(
+                      {
+                        ...selectedSeriesTarget,
+                        seriesName: activeProfile.seriesName,
+                        coverImage: activeCoverImage || selectedSeriesTarget.coverImage,
+                      },
+                      true
+                    )
+                  }
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`}
+                  />
+                  <span>重新识图刷新表格</span>
+                </button>
+              </>
             )}
 
             <button
@@ -1164,6 +1281,173 @@ export function SeriesCatalogView({
           </div>
         ) : activeProfile ? (
           <>
+            {isEditingProfile && (
+              <form
+                onSubmit={(e) => void handleSaveSeriesProfileEdit(e)}
+                className="bg-white border border-[#2557D6] rounded-2xl p-5 md:p-6 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base md:text-lg font-semibold text-[#111318]">
+                      编辑合辑系列资料
+                    </h3>
+                    <p className="text-xs text-[#5B6270] mt-0.5">
+                      修改后仅保存在本机数据库，不会影响下方全卷对照表与收录状态
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    }}
+                    aria-label="关闭系列编辑表单"
+                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#5B6270] hover:text-[#111318] hover:bg-[#F6F7F8] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {profileEditError && (
+                  <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{profileEditError}</span>
+                  </div>
+                )}
+
+                {/* Editable Series Cover Image */}
+                <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] flex items-start gap-3.5">
+                  <div className="w-24 h-24 shrink-0 rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0]">
+                    <CoverImage
+                      src={coverImageDraft}
+                      alt={`${seriesNameDraft || activeProfile.seriesName} 主图预览`}
+                      title={seriesNameDraft || activeProfile.seriesName}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <p className="text-xs font-semibold text-[#111318]">系列档案主图</p>
+                    <input
+                      ref={seriesEditCoverUploadRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => void handleUploadSeriesCover(e)}
+                      className="hidden"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isProcessingCover}
+                        onClick={() => seriesEditCoverUploadRef.current?.click()}
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {isProcessingCover ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2557D6]" />
+                        ) : (
+                          <ImagePlus className="w-3.5 h-3.5" />
+                        )}
+                        <span>上传替换主图</span>
+                      </button>
+                      {coverImageDraft && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverImageDraft("");
+                            setCoverFeedback("已清空主图预览，保存后生效");
+                          }}
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#FECACA] bg-white hover:bg-[#FEF2F2] text-xs font-medium text-[#DC2626] cursor-pointer"
+                        >
+                          移除主图
+                        </button>
+                      )}
+                    </div>
+                    {coverFeedback ? (
+                      <p className="text-[11px] text-[#2557D6] leading-relaxed">{coverFeedback}</p>
+                    ) : (
+                      <p className="text-[11px] text-[#8D95A5] leading-relaxed">
+                        未单独设置主图时，列表与详情页将自动使用已关联的合辑唱片封面
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#111318] mb-1">
+                    系列名称 *
+                  </label>
+                  <input
+                    type="text"
+                    value={seriesNameDraft}
+                    onChange={(e) => setSeriesNameDraft(e.target.value)}
+                    placeholder="例如 Studio One Soul / Café del Mar"
+                    className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      发行厂牌 / 策划方
+                    </label>
+                    <input
+                      type="text"
+                      value={curatorDraft}
+                      onChange={(e) => setCuratorDraft(e.target.value)}
+                      placeholder="例如 Soul Jazz Records"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#111318] mb-1">
+                      年代与风格定位
+                    </label>
+                    <input
+                      type="text"
+                      value={eraStyleDraft}
+                      onChange={(e) => setEraStyleDraft(e.target.value)}
+                      placeholder="例如 1970s–1980s · Reggae / Dub / Soul"
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#111318] mb-1">
+                    系列企划背景与封面特征 *（每换行一次即为一个展示段落）
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={overviewDraft}
+                    onChange={(e) => setOverviewDraft(e.target.value)}
+                    placeholder="填写合辑系列的策划历史、选曲理念与经典装帧特色..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-[#E2E5EA] bg-[#F6F7F8] focus:bg-white text-sm text-[#111318] leading-relaxed focus:outline-none focus:border-[#2557D6]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E2E5EA]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingProfile(false);
+                      setProfileEditError(null);
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#5B6270] cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="min-h-[40px] px-5 py-2 rounded-xl bg-[#2557D6] hover:bg-[#1D46B3] disabled:opacity-60 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isSavingProfile && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>保存系列档案</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
             {/* Series Header Banner */}
             <div className="bg-white border border-[#E2E5EA] rounded-2xl p-5 md:p-7 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="flex items-start gap-4 min-w-0">
@@ -1987,7 +2271,7 @@ export function SeriesCatalogView({
                         seriesName:
                           entry.cached?.seriesName || entry.ownedVinyls[0]?.seriesName || "",
                         albumTitle: entry.sampleAlbumTitle || entry.seriesName,
-                        coverImage: entry.covers[0],
+                        coverImage: entry.cached?.coverImage || entry.covers[0],
                         vinylId: entry.sampleVinylId,
                       })
                     }
@@ -1995,7 +2279,7 @@ export function SeriesCatalogView({
                   >
                     <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
                       <CoverImage
-                        src={entry.covers[0]}
+                        src={entry.cached?.coverImage || entry.covers[0]}
                         alt={entry.seriesName}
                         title={entry.seriesName}
                         className="w-full h-full object-cover"
@@ -2046,7 +2330,7 @@ export function SeriesCatalogView({
                             entry.ownedVinyls[0]?.seriesName ||
                             "",
                           albumTitle: entry.sampleAlbumTitle || entry.seriesName,
-                          coverImage: entry.covers[0],
+                          coverImage: entry.cached?.coverImage || entry.covers[0],
                           vinylId: entry.sampleVinylId,
                         })
                       }

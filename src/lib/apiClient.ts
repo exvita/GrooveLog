@@ -1,4 +1,6 @@
 const API_CONFIG_STORAGE_KEY = "groovelog_custom_api_config";
+const SAFETY_IDENTIFIER_STORAGE_KEY = "groovelog_stable_safety_id";
+let memoryFallbackSafetyId: string | null = null;
 
 export type ApiProviderCategory = "gemini" | "domestic" | "overseas";
 
@@ -6,16 +8,49 @@ export type ApiWireProtocol = "gemini" | "openai_compatible" | "anthropic";
 
 export interface ProviderPreset {
   id: string;
-  category: Exclude<ApiProviderCategory, "gemini">;
+  category: ApiProviderCategory;
   name: string;
-  protocol: Exclude<ApiWireProtocol, "gemini">;
+  protocol: ApiWireProtocol;
   defaultBaseUrl: string;
   defaultModel: string;
   supportsVision: boolean;
   note: string;
 }
 
+export const GEMINI_API_PRESETS: ProviderPreset[] = [
+  {
+    id: "gemini",
+    category: "gemini",
+    name: "Google Gemini（官方接口）",
+    protocol: "gemini",
+    defaultBaseUrl: "",
+    defaultModel: "gemini-3.5-flash-lite",
+    supportsVision: true,
+    note: "支持封面拍照识图、视觉校验与全功能；Key 留空则使用站点默认服务端额度。",
+  },
+];
+
 export const DOMESTIC_API_PRESETS: ProviderPreset[] = [
+  {
+    id: "zhipu",
+    category: "domestic",
+    name: "智谱清言（bigmodel.cn）",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    defaultModel: "glm-4v-plus",
+    supportsVision: true,
+    note: "识图推荐 glm-4v-plus / 免费 glm-4v-flash；纯文本推荐或摘要可用免费 glm-4-flash。",
+  },
+  {
+    id: "qiniu",
+    category: "domestic",
+    name: "七牛云 AI（qiniu.com）",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.qnaigc.com/v1",
+    defaultModel: "deepseek-v3",
+    supportsVision: false,
+    note: "七牛云大模型广场（支持 deepseek-v3 / deepseek-r1 / Qwen 等；纯文本模型不支持封面识图）。",
+  },
   {
     id: "doubao",
     category: "domestic",
@@ -47,16 +82,6 @@ export const DOMESTIC_API_PRESETS: ProviderPreset[] = [
     note: "推荐 qwen-vl-max / qwen-vl-plus，兼顾封面识图与中文资料。",
   },
   {
-    id: "zhipu",
-    category: "domestic",
-    name: "智谱清言（GLM）",
-    protocol: "openai_compatible",
-    defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    defaultModel: "glm-4v-plus",
-    supportsVision: true,
-    note: "选择 glm-4v 系列可支持黑胶封面照片识图。",
-  },
-  {
     id: "kimi",
     category: "domestic",
     name: "Kimi（月之暗面 Moonshot）",
@@ -69,6 +94,26 @@ export const DOMESTIC_API_PRESETS: ProviderPreset[] = [
 ];
 
 export const OVERSEAS_API_PRESETS: ProviderPreset[] = [
+  {
+    id: "cerebras",
+    category: "overseas",
+    name: "Cerebras（cerebras.ai）",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.cerebras.ai/v1",
+    defaultModel: "gpt-oss-120b",
+    supportsVision: false,
+    note: "极速推理接口（默认文本模型 gpt-oss-120b；如需封面识图请填写 qwen-3.8-27b 等视觉模型）。",
+  },
+  {
+    id: "kado",
+    category: "overseas",
+    name: "Kado（kado.so）",
+    protocol: "openai_compatible",
+    defaultBaseUrl: "https://api.kado.so/v1",
+    defaultModel: "kado",
+    supportsVision: true,
+    note: "OpenAI 兼容网关（支持托管模型 kado 与 BYOK，自动附带稳定匿名 safety_identifier）。",
+  },
   {
     id: "openai",
     category: "overseas",
@@ -111,88 +156,37 @@ export const OVERSEAS_API_PRESETS: ProviderPreset[] = [
   },
 ];
 
+export const ALL_API_PRESETS: ProviderPreset[] = [
+  ...GEMINI_API_PRESETS,
+  ...DOMESTIC_API_PRESETS,
+  ...OVERSEAS_API_PRESETS,
+];
+
+export interface ApiEndpointEntry {
+  id: string;
+  name: string;
+  presetId?: string;
+  protocol: ApiWireProtocol;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  enabled: boolean;
+}
+
 export interface CustomApiConfig {
-  activeCategory: ApiProviderCategory;
   apiBaseUrl: string;
-  geminiApiKey: string;
-  domesticPresetId: string;
-  domesticBaseUrl: string;
-  domesticModel: string;
-  domesticApiKey: string;
-  overseasPresetId: string;
-  overseasProtocol: Exclude<ApiWireProtocol, "gemini">;
-  overseasBaseUrl: string;
-  overseasModel: string;
-  overseasApiKey: string;
+  endpoints: ApiEndpointEntry[];
+}
+
+export function createApiEndpointId(): string {
+  return `api_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
 export function getDefaultCustomApiConfig(): CustomApiConfig {
-  const defaultDomestic = DOMESTIC_API_PRESETS[0];
-  const defaultOverseas = OVERSEAS_API_PRESETS[0];
   return {
-    activeCategory: "gemini",
     apiBaseUrl: "",
-    geminiApiKey: "",
-    domesticPresetId: defaultDomestic.id,
-    domesticBaseUrl: defaultDomestic.defaultBaseUrl,
-    domesticModel: defaultDomestic.defaultModel,
-    domesticApiKey: "",
-    overseasPresetId: defaultOverseas.id,
-    overseasProtocol: defaultOverseas.protocol,
-    overseasBaseUrl: defaultOverseas.defaultBaseUrl,
-    overseasModel: defaultOverseas.defaultModel,
-    overseasApiKey: "",
+    endpoints: [],
   };
-}
-
-export function getCustomApiConfig(): CustomApiConfig {
-  const defaults = getDefaultCustomApiConfig();
-  try {
-    const raw = localStorage.getItem(API_CONFIG_STORAGE_KEY);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<CustomApiConfig>;
-    const activeCategory: ApiProviderCategory =
-      parsed.activeCategory === "domestic" || parsed.activeCategory === "overseas"
-        ? parsed.activeCategory
-        : "gemini";
-    return {
-      activeCategory,
-      apiBaseUrl: typeof parsed.apiBaseUrl === "string" ? parsed.apiBaseUrl : "",
-      geminiApiKey: typeof parsed.geminiApiKey === "string" ? parsed.geminiApiKey : "",
-      domesticPresetId:
-        typeof parsed.domesticPresetId === "string"
-          ? parsed.domesticPresetId
-          : defaults.domesticPresetId,
-      domesticBaseUrl:
-        typeof parsed.domesticBaseUrl === "string"
-          ? parsed.domesticBaseUrl
-          : defaults.domesticBaseUrl,
-      domesticModel:
-        typeof parsed.domesticModel === "string"
-          ? parsed.domesticModel
-          : defaults.domesticModel,
-      domesticApiKey:
-        typeof parsed.domesticApiKey === "string" ? parsed.domesticApiKey : "",
-      overseasPresetId:
-        typeof parsed.overseasPresetId === "string"
-          ? parsed.overseasPresetId
-          : defaults.overseasPresetId,
-      overseasProtocol:
-        parsed.overseasProtocol === "anthropic" ? "anthropic" : "openai_compatible",
-      overseasBaseUrl:
-        typeof parsed.overseasBaseUrl === "string"
-          ? parsed.overseasBaseUrl
-          : defaults.overseasBaseUrl,
-      overseasModel:
-        typeof parsed.overseasModel === "string"
-          ? parsed.overseasModel
-          : defaults.overseasModel,
-      overseasApiKey:
-        typeof parsed.overseasApiKey === "string" ? parsed.overseasApiKey : "",
-    };
-  } catch {
-    return defaults;
-  }
 }
 
 function stripInvisibleChars(raw: string): string {
@@ -207,7 +201,6 @@ function sanitizeBaseUrlInput(raw: string): string {
 }
 
 function isAsciiHeaderSafe(value: string): boolean {
-  // WebKit/Safari throws "The string did not match the expected pattern." if headers contain chars > 0xFF or CTLs
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
     if (code < 0x20 || code === 0x7f || code > 0xff) {
@@ -217,17 +210,194 @@ function isAsciiHeaderSafe(value: string): boolean {
   return true;
 }
 
+export function sanitizeEndpointEntry(entry: ApiEndpointEntry): ApiEndpointEntry {
+  const protocol: ApiWireProtocol =
+    entry.protocol === "anthropic"
+      ? "anthropic"
+      : entry.protocol === "gemini"
+        ? "gemini"
+        : "openai_compatible";
+  return {
+    id: stripInvisibleChars(entry.id) || createApiEndpointId(),
+    name: entry.name.trim() || "未命名 API",
+    presetId: entry.presetId ? stripInvisibleChars(entry.presetId) : undefined,
+    protocol,
+    baseUrl: protocol === "gemini" ? "" : sanitizeBaseUrlInput(entry.baseUrl),
+    model: stripInvisibleChars(entry.model),
+    apiKey: stripInvisibleChars(entry.apiKey),
+    enabled: entry.enabled !== false,
+  };
+}
+
+interface LegacyCustomApiConfig {
+  activeCategory?: ApiProviderCategory;
+  apiBaseUrl?: string;
+  geminiApiKey?: string;
+  domesticPresetId?: string;
+  domesticBaseUrl?: string;
+  domesticModel?: string;
+  domesticApiKey?: string;
+  overseasPresetId?: string;
+  overseasProtocol?: Exclude<ApiWireProtocol, "gemini">;
+  overseasBaseUrl?: string;
+  overseasModel?: string;
+  overseasApiKey?: string;
+  endpoints?: unknown;
+}
+
+export function getCustomApiConfig(): CustomApiConfig {
+  const defaults = getDefaultCustomApiConfig();
+  try {
+    const raw = localStorage.getItem(API_CONFIG_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as LegacyCustomApiConfig;
+    const apiBaseUrl =
+      typeof parsed.apiBaseUrl === "string"
+        ? sanitizeBaseUrlInput(parsed.apiBaseUrl).replace(/\/api(?:\/index\.php)?$/i, "")
+        : "";
+
+    if (Array.isArray(parsed.endpoints)) {
+      const endpoints: ApiEndpointEntry[] = [];
+      for (const item of parsed.endpoints) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Partial<ApiEndpointEntry>;
+        endpoints.push(
+          sanitizeEndpointEntry({
+            id: typeof rec.id === "string" ? rec.id : createApiEndpointId(),
+            name: typeof rec.name === "string" ? rec.name : "自定义 API",
+            presetId: typeof rec.presetId === "string" ? rec.presetId : undefined,
+            protocol:
+              rec.protocol === "anthropic" || rec.protocol === "gemini"
+                ? rec.protocol
+                : "openai_compatible",
+            baseUrl: typeof rec.baseUrl === "string" ? rec.baseUrl : "",
+            model: typeof rec.model === "string" ? rec.model : "",
+            apiKey: typeof rec.apiKey === "string" ? rec.apiKey : "",
+            enabled: rec.enabled !== false,
+          })
+        );
+      }
+      return { apiBaseUrl, endpoints };
+    }
+
+    // Smoothly migrate legacy single-channel config into ordered endpoints list
+    const migrated: ApiEndpointEntry[] = [];
+    const domesticKey = typeof parsed.domesticApiKey === "string" ? stripInvisibleChars(parsed.domesticApiKey) : "";
+    const overseasKey = typeof parsed.overseasApiKey === "string" ? stripInvisibleChars(parsed.overseasApiKey) : "";
+    const geminiKey = typeof parsed.geminiApiKey === "string" ? stripInvisibleChars(parsed.geminiApiKey) : "";
+
+    const pushDomestic = () => {
+      if (!domesticKey) return;
+      const preset = DOMESTIC_API_PRESETS.find((p) => p.id === parsed.domesticPresetId);
+      migrated.push(
+        sanitizeEndpointEntry({
+          id: createApiEndpointId(),
+          name: preset?.name.split("（")[0] || "国内接口",
+          presetId: preset?.id,
+          protocol: "openai_compatible",
+          baseUrl: parsed.domesticBaseUrl || preset?.defaultBaseUrl || "",
+          model: parsed.domesticModel || preset?.defaultModel || "",
+          apiKey: domesticKey,
+          enabled: true,
+        })
+      );
+    };
+
+    const pushOverseas = () => {
+      if (!overseasKey) return;
+      const preset = OVERSEAS_API_PRESETS.find((p) => p.id === parsed.overseasPresetId);
+      migrated.push(
+        sanitizeEndpointEntry({
+          id: createApiEndpointId(),
+          name: preset?.name.split("（")[0] || "国外接口",
+          presetId: preset?.id,
+          protocol: parsed.overseasProtocol === "anthropic" ? "anthropic" : "openai_compatible",
+          baseUrl: parsed.overseasBaseUrl || preset?.defaultBaseUrl || "",
+          model: parsed.overseasModel || preset?.defaultModel || "",
+          apiKey: overseasKey,
+          enabled: true,
+        })
+      );
+    };
+
+    const pushGemini = () => {
+      if (!geminiKey) return;
+      migrated.push(
+        sanitizeEndpointEntry({
+          id: createApiEndpointId(),
+          name: "个人 Gemini",
+          presetId: "gemini",
+          protocol: "gemini",
+          baseUrl: "",
+          model: "gemini-3.5-flash-lite",
+          apiKey: geminiKey,
+          enabled: true,
+        })
+      );
+    };
+
+    if (parsed.activeCategory === "domestic") {
+      pushDomestic();
+      pushOverseas();
+      pushGemini();
+    } else if (parsed.activeCategory === "overseas") {
+      pushOverseas();
+      pushDomestic();
+      pushGemini();
+    } else {
+      pushGemini();
+      pushDomestic();
+      pushOverseas();
+    }
+
+    return {
+      apiBaseUrl,
+      endpoints: migrated,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function getStableSafetyIdentifier(): string {
+  try {
+    const existing = localStorage.getItem(SAFETY_IDENTIFIER_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{16,128}$/.test(existing)) {
+      memoryFallbackSafetyId = existing;
+      return existing;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  if (memoryFallbackSafetyId) {
+    return memoryFallbackSafetyId;
+  }
+
+  let hex = "";
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  } else {
+    hex = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random()
+      .toString(16)
+      .slice(2)}`.slice(0, 48);
+  }
+  const generated = `usr_${hex}`;
+  memoryFallbackSafetyId = generated;
+  try {
+    localStorage.setItem(SAFETY_IDENTIFIER_STORAGE_KEY, generated);
+  } catch {
+    // Ignore storage write errors
+  }
+  return generated;
+}
+
 export function saveCustomApiConfig(config: CustomApiConfig): void {
   const normalized: CustomApiConfig = {
-    ...config,
-    apiBaseUrl: sanitizeBaseUrlInput(config.apiBaseUrl).replace(/\/api$/i, ""),
-    geminiApiKey: stripInvisibleChars(config.geminiApiKey),
-    domesticBaseUrl: sanitizeBaseUrlInput(config.domesticBaseUrl),
-    domesticModel: stripInvisibleChars(config.domesticModel),
-    domesticApiKey: stripInvisibleChars(config.domesticApiKey),
-    overseasBaseUrl: sanitizeBaseUrlInput(config.overseasBaseUrl),
-    overseasModel: stripInvisibleChars(config.overseasModel),
-    overseasApiKey: stripInvisibleChars(config.overseasApiKey),
+    apiBaseUrl: sanitizeBaseUrlInput(config.apiBaseUrl).replace(/\/api(?:\/index\.php)?$/i, ""),
+    endpoints: config.endpoints.map(sanitizeEndpointEntry),
   };
   try {
     localStorage.setItem(API_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
@@ -246,23 +416,22 @@ export function clearCustomApiConfig(): void {
 
 export function hasCustomApiConfig(): boolean {
   const cfg = getCustomApiConfig();
-  if (cfg.activeCategory === "domestic" && cfg.domesticApiKey.trim()) return true;
-  if (cfg.activeCategory === "overseas" && cfg.overseasApiKey.trim()) return true;
-  return Boolean(cfg.apiBaseUrl.trim() || cfg.geminiApiKey.trim());
+  const hasEnabledEndpoint = cfg.endpoints.some(
+    (e) => e.enabled && (Boolean(e.apiKey.trim()) || e.protocol === "gemini")
+  );
+  return Boolean(cfg.apiBaseUrl.trim() || hasEnabledEndpoint);
 }
 
 export function getActiveApiSummaryLabel(): string {
   const cfg = getCustomApiConfig();
-  if (cfg.activeCategory === "domestic" && cfg.domesticApiKey.trim()) {
-    const preset = DOMESTIC_API_PRESETS.find((p) => p.id === cfg.domesticPresetId);
-    return `国内接口 · ${preset?.name.split("（")[0] || cfg.domesticModel || "自定义"}`;
+  const active = cfg.endpoints.filter((e) => e.enabled);
+  if (active.length > 0) {
+    return active.length > 1
+      ? `首选：${active[0].name}（共 ${active.length} 个按序备选）`
+      : `首选：${active[0].name}`;
   }
-  if (cfg.activeCategory === "overseas" && cfg.overseasApiKey.trim()) {
-    const preset = OVERSEAS_API_PRESETS.find((p) => p.id === cfg.overseasPresetId);
-    return `国外接口 · ${preset?.name.split("（")[0] || cfg.overseasModel || "自定义"}`;
-  }
-  if (cfg.geminiApiKey.trim() || cfg.apiBaseUrl.trim()) {
-    return "Gemini 个人配置";
+  if (cfg.apiBaseUrl.trim()) {
+    return "自定义后端代理";
   }
   return "";
 }
@@ -271,7 +440,7 @@ export function buildApiUrl(path: string, overrideBaseUrl?: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const rawBase =
     typeof overrideBaseUrl === "string" ? overrideBaseUrl : getCustomApiConfig().apiBaseUrl;
-  const cleanBase = sanitizeBaseUrlInput(rawBase).replace(/\/api$/i, "");
+  const cleanBase = sanitizeBaseUrlInput(rawBase).replace(/\/api(?:\/index\.php)?$/i, "");
   return cleanBase ? `${cleanBase}${normalizedPath}` : normalizedPath;
 }
 
@@ -286,6 +455,11 @@ export async function safeReadJsonResponse<T = Record<string, unknown>>(
     if (!res.ok) {
       if (res.status === 502 || res.status === 504 || res.status === 524) {
         throw new Error(`服务响应超时（HTTP ${res.status}），请稍后重试。`);
+      }
+      if (res.status === 404) {
+        throw new Error(
+          "后端接口返回 404：请确认空间已上传 .htaccess 与 api/index.php，或检查「设置 → API 接口」中的后端域名。"
+        );
       }
       throw new Error(`${fallbackError}（HTTP ${res.status}）`);
     }
@@ -305,9 +479,20 @@ export async function safeReadJsonResponse<T = Record<string, unknown>>(
       }
     }
 
+    if (/^<\?php/i.test(trimmed)) {
+      throw new Error(
+        "当前运行环境未执行 PHP 后端脚本，请部署至支持 Node.js 或 Apache/PHP 的空间，或在「设置 → API 接口」填写有效后端域名。"
+      );
+    }
+
     const looksLikeHtml =
       /^<(?:!doctype|html|head|body)/i.test(trimmed) || /<title>[\s\S]*<\/title>/i.test(trimmed);
     if (looksLikeHtml) {
+      if (res.status === 404) {
+        throw new Error(
+          "后端接口返回异常页面（HTTP 404）：请确认空间已完整上传 .htaccess 与 api/index.php，或检查「设置 → API 接口」中的后端域名设置。"
+        );
+      }
       if (
         res.status === 502 ||
         res.status === 504 ||
@@ -326,55 +511,49 @@ export async function safeReadJsonResponse<T = Record<string, unknown>>(
   }
 }
 
-export async function apiFetch(
-  path: string,
-  init: RequestInit = {},
-  overrideConfig?: Partial<CustomApiConfig>
-): Promise<Response> {
-  const saved = getCustomApiConfig();
-  const effective: CustomApiConfig = {
-    ...saved,
-    ...overrideConfig,
-  };
+function buildHeadersForEndpoint(
+  baseHeaders: HeadersInit | undefined,
+  endpoint: ApiEndpointEntry | null
+): Headers {
+  const headers = new Headers(baseHeaders);
+  if (!endpoint) return headers;
 
-  const setSafeHeader = (headers: Headers, name: string, rawValue: string, fieldLabel: string) => {
+  const setSafeHeader = (name: string, rawValue: string, fieldLabel: string) => {
     const cleaned = stripInvisibleChars(rawValue);
     if (!cleaned) return;
     if (!isAsciiHeaderSafe(cleaned)) {
-      throw new Error(`${fieldLabel}包含不支持的中文或特殊字符，请在设置「API 接口」中重新检查。`);
+      throw new Error(
+        `接口「${endpoint.name}」的${fieldLabel}包含不支持的中文或特殊字符，请在设置中检查。`
+      );
     }
     headers.set(name, cleaned);
   };
 
-  const headers = new Headers(init.headers);
-  if (effective.activeCategory === "domestic" && stripInvisibleChars(effective.domesticApiKey)) {
-    headers.set("X-AI-Provider", "openai_compatible");
-    setSafeHeader(
-      headers,
-      "X-AI-Base-Url",
-      sanitizeBaseUrlInput(effective.domesticBaseUrl),
-      "国内接口地址"
-    );
-    setSafeHeader(headers, "X-AI-Model", effective.domesticModel, "模型名称");
-    setSafeHeader(headers, "X-AI-Api-Key", effective.domesticApiKey, "API Key");
-  } else if (
-    effective.activeCategory === "overseas" &&
-    stripInvisibleChars(effective.overseasApiKey)
-  ) {
-    headers.set("X-AI-Provider", effective.overseasProtocol);
-    setSafeHeader(
-      headers,
-      "X-AI-Base-Url",
-      sanitizeBaseUrlInput(effective.overseasBaseUrl),
-      "国外接口地址"
-    );
-    setSafeHeader(headers, "X-AI-Model", effective.overseasModel, "模型名称");
-    setSafeHeader(headers, "X-AI-Api-Key", effective.overseasApiKey, "API Key");
-  } else if (stripInvisibleChars(effective.geminiApiKey)) {
-    setSafeHeader(headers, "X-Gemini-Api-Key", effective.geminiApiKey, "Gemini API Key");
+  if (endpoint.protocol === "gemini") {
+    if (stripInvisibleChars(endpoint.apiKey)) {
+      setSafeHeader("X-Gemini-Api-Key", endpoint.apiKey, "Gemini API Key");
+    }
+    if (stripInvisibleChars(endpoint.model)) {
+      setSafeHeader("X-Gemini-Model", endpoint.model, "模型名称");
+    }
+    return headers;
   }
 
-  const targetUrl = buildApiUrl(path, effective.apiBaseUrl);
+  headers.set("X-AI-Provider", endpoint.protocol);
+  setSafeHeader("X-AI-Base-Url", sanitizeBaseUrlInput(endpoint.baseUrl), "接口地址");
+  setSafeHeader("X-AI-Model", endpoint.model, "模型名称");
+  setSafeHeader("X-AI-Api-Key", endpoint.apiKey, "API Key");
+  headers.set("X-AI-Safety-Id", getStableSafetyIdentifier());
+  return headers;
+}
+
+async function performSingleFetch(
+  normalizedPath: string,
+  apiBaseUrl: string,
+  init: RequestInit,
+  headers: Headers
+): Promise<Response> {
+  const targetUrl = buildApiUrl(normalizedPath, apiBaseUrl);
   if (targetUrl.startsWith("http")) {
     try {
       new URL(targetUrl);
@@ -384,10 +563,36 @@ export async function apiFetch(
   }
 
   try {
-    return await fetch(targetUrl, {
+    const primaryRes = await fetch(targetUrl, {
       ...init,
       headers,
     });
+
+    const contentType = (primaryRes.headers.get("content-type") || "").toLowerCase();
+    const isNonJsonRewriteMiss =
+      (primaryRes.status === 404 || primaryRes.status === 405) &&
+      !contentType.includes("application/json") &&
+      normalizedPath.startsWith("/api/") &&
+      !normalizedPath.startsWith("/api/index.php");
+
+    if (isNonJsonRewriteMiss) {
+      const phpFallbackUrl = buildApiUrl(
+        `/api/index.php?route=${encodeURIComponent(normalizedPath)}`,
+        apiBaseUrl
+      );
+      const fallbackRes = await fetch(phpFallbackUrl, {
+        ...init,
+        headers,
+      }).catch(() => null);
+      if (fallbackRes) {
+        const fbContentType = (fallbackRes.headers.get("content-type") || "").toLowerCase();
+        if (fallbackRes.ok || fbContentType.includes("application/json")) {
+          return fallbackRes;
+        }
+      }
+    }
+
+    return primaryRes;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (/did not match the expected pattern/i.test(msg)) {
@@ -395,4 +600,59 @@ export async function apiFetch(
     }
     throw err;
   }
+}
+
+export interface ApiFetchOptions {
+  apiBaseUrl?: string;
+  testEndpoint?: ApiEndpointEntry;
+}
+
+export async function apiFetch(
+  path: string,
+  init: RequestInit = {},
+  options?: ApiFetchOptions
+): Promise<Response> {
+  const saved = getCustomApiConfig();
+  const effectiveBaseUrl =
+    typeof options?.apiBaseUrl === "string" ? options.apiBaseUrl : saved.apiBaseUrl;
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  // Single-item test mode: test strictly the specified endpoint without failover
+  if (options?.testEndpoint) {
+    const headers = buildHeadersForEndpoint(init.headers, options.testEndpoint);
+    return performSingleFetch(normalizedPath, effectiveBaseUrl, init, headers);
+  }
+
+  const activeQueue = saved.endpoints.filter(
+    (e) => e.enabled && (e.protocol === "gemini" || Boolean(e.apiKey.trim()))
+  );
+
+  // If no custom endpoints configured/enabled, call default site backend
+  if (activeQueue.length === 0) {
+    const headers = buildHeadersForEndpoint(init.headers, null);
+    return performSingleFetch(normalizedPath, effectiveBaseUrl, init, headers);
+  }
+
+  // Ordered failover: try endpoints from top to bottom
+  let lastResponse: Response | null = null;
+  let lastError: unknown = null;
+
+  for (let i = 0; i < activeQueue.length; i++) {
+    const candidate = activeQueue[i];
+    try {
+      const headers = buildHeadersForEndpoint(init.headers, candidate);
+      const res = await performSingleFetch(normalizedPath, effectiveBaseUrl, init, headers);
+      if (res.ok) {
+        return res;
+      }
+      lastResponse = res;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  if (lastResponse) {
+    return lastResponse;
+  }
+  throw lastError instanceof Error ? lastError : new Error("所有已配置的 API 接口均请求失败。");
 }

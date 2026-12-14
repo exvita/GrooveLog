@@ -12,18 +12,22 @@ import {
   Play,
   Search,
   Settings,
+  Share2,
   Square,
   Trash2,
   User,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
+import { getDiscColorPreset } from "../lib/discColors";
 import { EMPTY_SLEEVE_IMAGE } from "../lib/sampleData";
 import type { VinylRecord } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
+import { PosterExportModal } from "./PosterExportModal";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
 import { StarRating } from "./StarRating";
+import { VinylDiscGraphic } from "./VinylDiscPreview";
 
 interface VinylShelfViewProps {
   vinyls: VinylRecord[];
@@ -95,9 +99,21 @@ export function VinylShelfView({
   const [pageSize, setPageSize] = useState<PageSizeOption>(readInitialPageSize);
   const [currentPage, setCurrentPage] = useState(1);
   const [spinningId, setSpinningId] = useState<string | null>(null);
+  const [spinAnimKey, setSpinAnimKey] = useState(0);
+  const [frozenOrderIds, setFrozenOrderIds] = useState<string[] | null>(null);
+  const spinTimerRef = useRef<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isPosterModalOpen, setIsPosterModalOpen] = useState(false);
   const emptyCameraInputRef = useRef<HTMLInputElement>(null);
   const emptyAlbumInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -143,28 +159,50 @@ export function VinylShelfView({
       );
     });
 
+    let sorted: VinylRecord[];
     switch (sortMode) {
       case "most_played":
-        return [...list].sort((a, b) => b.playCount - a.playCount || b.createdAt - a.createdAt);
+        sorted = [...list].sort((a, b) => b.playCount - a.playCount || b.createdAt - a.createdAt);
+        break;
       case "last_played":
-        return [...list].sort(
+        sorted = [...list].sort(
           (a, b) => (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0) || b.createdAt - a.createdAt
         );
+        break;
       case "rating_desc":
-        return [...list].sort(
+        sorted = [...list].sort(
           (a, b) =>
             (b.rating || 0) - (a.rating || 0) ||
             b.playCount - a.playCount ||
             b.createdAt - a.createdAt
         );
+        break;
       case "year_asc":
-        return [...list].sort((a, b) => (a.year || "9999").localeCompare(b.year || "9999"));
+        sorted = [...list].sort((a, b) => (a.year || "9999").localeCompare(b.year || "9999"));
+        break;
       default:
-        return [...list].sort((a, b) => b.createdAt - a.createdAt);
+        sorted = [...list].sort((a, b) => b.createdAt - a.createdAt);
+        break;
     }
-  }, [vinyls, searchQuery, selectedGenre, sortMode]);
+
+    if (frozenOrderIds && frozenOrderIds.length > 0) {
+      const rank = new Map<string, number>();
+      frozenOrderIds.forEach((id, idx) => rank.set(id, idx));
+      sorted.sort((a, b) => {
+        const ra = rank.get(a.id);
+        const rb = rank.get(b.id);
+        if (ra !== undefined && rb !== undefined) return ra - rb;
+        if (ra !== undefined) return -1;
+        if (rb !== undefined) return 1;
+        return 0;
+      });
+    }
+    return sorted;
+  }, [vinyls, searchQuery, selectedGenre, sortMode, frozenOrderIds]);
 
   useEffect(() => {
+    setFrozenOrderIds(null);
+    setSpinningId(null);
     setCurrentPage(1);
   }, [searchQuery, selectedGenre, sortMode, pageSize]);
 
@@ -196,11 +234,19 @@ export function VinylShelfView({
         : Math.min(safePage * pageSize, filteredVinyls.length);
 
   function handleQuickSpin(vinyl: VinylRecord) {
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+    }
+    // Keep current list order stable during the 2.4s spin so cards don't jump away
+    setFrozenOrderIds((prev) => prev ?? filteredVinyls.map((v) => v.id));
     setSpinningId(vinyl.id);
+    setSpinAnimKey((k) => k + 1);
     onSpinVinyl(vinyl);
-    setTimeout(() => {
+    spinTimerRef.current = window.setTimeout(() => {
       setSpinningId((prev) => (prev === vinyl.id ? null : prev));
-    }, 950);
+      setFrozenOrderIds(null);
+      spinTimerRef.current = null;
+    }, 2450);
   }
 
   function handlePageChange(nextPage: number) {
@@ -428,6 +474,17 @@ export function VinylShelfView({
                 <option value="last_played">最近播放</option>
                 <option value="year_asc">年份升序</option>
               </select>
+
+              <button
+                type="button"
+                onClick={() => setIsPosterModalOpen(true)}
+                title="生成 3×3 黑胶晒碟九宫格海报"
+                className="min-h-[44px] px-3 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#2557D6] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#2557D6] shrink-0" />
+                <span className="hidden sm:inline">3×3 海报</span>
+                <span className="sm:hidden">海报</span>
+              </button>
             </div>
           </div>
         </div>
@@ -479,14 +536,39 @@ export function VinylShelfView({
                         onClick={() => onSelectVinyl(vinyl)}
                         className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6]"
                       >
-                        <CoverImage
-                          src={vinyl.coverImage}
-                          alt={`${vinyl.title} 封面`}
-                          title={vinyl.title}
-                          className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                            isSpinning ? "animate-vinyl-spin" : ""
+                        <div
+                          aria-hidden="true"
+                          className={`absolute right-2 top-1/2 -translate-y-1/2 w-[82%] h-[82%] flex items-center justify-center transition-all duration-300 pointer-events-none ${
+                            isSpinning
+                              ? "opacity-100 translate-x-0"
+                              : "opacity-0 translate-x-6 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0"
                           }`}
-                        />
+                        >
+                          <div
+                            key={isSpinning ? `spin-${spinAnimKey}` : "idle"}
+                            className={`w-full h-full ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                          >
+                            <VinylDiscGraphic
+                              preset={getDiscColorPreset(vinyl.discColor)}
+                              size={240}
+                              className="w-full h-full drop-shadow-md"
+                            />
+                          </div>
+                        </div>
+                        <div
+                          className={`relative z-10 w-full h-full gl-sleeve-frame transition-transform duration-300 shadow-[6px_0_18px_rgba(0,0,0,0.22)] ${
+                            isSpinning
+                              ? "-translate-x-[36%]"
+                              : "group-hover:-translate-x-[16%] group-focus-visible:-translate-x-[16%]"
+                          }`}
+                        >
+                          <CoverImage
+                            src={vinyl.coverImage}
+                            alt={`${vinyl.title} 封面`}
+                            title={vinyl.title}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
                       </button>
 
                       <div className="p-4">
@@ -570,10 +652,27 @@ export function VinylShelfView({
                             <button
                               type="button"
                               onClick={() => handleQuickSpin(vinyl)}
-                              className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-[0.97]"
+                              className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer active:scale-[0.97] ${
+                                isSpinning
+                                  ? "bg-[#2557D6] text-white border-[#2557D6]"
+                                  : "bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border-[#E2E5EA] hover:border-[#2557D6]"
+                              }`}
                             >
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                              <span>聆听 +1</span>
+                              {isSpinning ? (
+                                <span
+                                  key={`btn-spin-${spinAnimKey}`}
+                                  className="w-4 h-4 inline-flex items-center justify-center animate-vinyl-spin"
+                                >
+                                  <VinylDiscGraphic
+                                    preset={getDiscColorPreset(vinyl.discColor)}
+                                    size={16}
+                                    className="w-4 h-4"
+                                  />
+                                </span>
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                              )}
+                              <span>{isSpinning ? "放碟中" : "聆听 +1"}</span>
                             </button>
                           </div>
                         </div>
@@ -601,14 +700,39 @@ export function VinylShelfView({
                       onClick={() => onSelectVinyl(vinyl)}
                       className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
                     >
-                      <CoverImage
-                        src={vinyl.coverImage}
-                        alt={`${vinyl.title} 封面`}
-                        title={vinyl.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                          isSpinning ? "animate-vinyl-spin" : ""
+                      <div
+                        aria-hidden="true"
+                        className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-[80%] h-[80%] flex items-center justify-center transition-all duration-300 pointer-events-none ${
+                          isSpinning
+                            ? "opacity-100 translate-x-0"
+                            : "opacity-0 translate-x-4 group-hover:opacity-100 group-hover:translate-x-0 group-focus-visible:opacity-100 group-focus-visible:translate-x-0"
                         }`}
-                      />
+                      >
+                        <div
+                          key={isSpinning ? `spin2-${spinAnimKey}` : "idle2"}
+                          className={`w-full h-full ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                        >
+                          <VinylDiscGraphic
+                            preset={getDiscColorPreset(vinyl.discColor)}
+                            size={180}
+                            className="w-full h-full drop-shadow-sm"
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className={`relative z-10 w-full h-full gl-sleeve-frame transition-transform duration-300 shadow-[4px_0_12px_rgba(0,0,0,0.18)] ${
+                          isSpinning
+                            ? "-translate-x-[34%]"
+                            : "group-hover:-translate-x-[14%] group-focus-visible:-translate-x-[14%]"
+                        }`}
+                      >
+                        <CoverImage
+                          src={vinyl.coverImage}
+                          alt={`${vinyl.title} 封面`}
+                          title={vinyl.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     </button>
 
                     <div className="p-2.5 sm:p-3.5 flex flex-col gap-1.5 sm:gap-2">
@@ -673,10 +797,18 @@ export function VinylShelfView({
                             <button
                               type="button"
                               onClick={() => handleQuickSpin(vinyl)}
-                              className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                              className={`h-8 sm:h-9 px-2 sm:px-3 rounded-lg border text-[11px] sm:text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                                isSpinning
+                                  ? "bg-[#2557D6] text-white border-[#2557D6]"
+                                  : "bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border-[#E2E5EA] hover:border-[#2557D6]"
+                              }`}
                             >
-                              <Play className="w-3 h-3 fill-current" />
-                              <span className="hidden sm:inline">聆听 +1</span>
+                              {isSpinning ? (
+                                <Disc3 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Play className="w-3 h-3 fill-current" />
+                              )}
+                              <span className="hidden sm:inline">{isSpinning ? "放碟中" : "聆听 +1"}</span>
                               <span className="sm:hidden">+1</span>
                             </button>
                           </div>
@@ -704,14 +836,37 @@ export function VinylShelfView({
                       onClick={() => onSelectVinyl(vinyl)}
                       className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
                     >
-                      <CoverImage
-                        src={vinyl.coverImage}
-                        alt={`${vinyl.title} 封面`}
-                        title={vinyl.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                          isSpinning ? "animate-vinyl-spin" : ""
+                      <div
+                        aria-hidden="true"
+                        className={`absolute right-1 top-1/2 -translate-y-1/2 w-[78%] h-[78%] flex items-center justify-center transition-all duration-300 pointer-events-none ${
+                          isSpinning
+                            ? "opacity-100 translate-x-0"
+                            : "opacity-0 translate-x-3 group-hover:opacity-100 group-hover:translate-x-0"
                         }`}
-                      />
+                      >
+                        <div
+                          key={isSpinning ? `spin3-${spinAnimKey}` : "idle3"}
+                          className={`w-full h-full ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                        >
+                          <VinylDiscGraphic
+                            preset={getDiscColorPreset(vinyl.discColor)}
+                            size={140}
+                            className="w-full h-full drop-shadow-xs"
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className={`relative z-10 w-full h-full gl-sleeve-frame transition-transform duration-300 shadow-[3px_0_10px_rgba(0,0,0,0.16)] ${
+                          isSpinning ? "-translate-x-[32%]" : "group-hover:-translate-x-[12%]"
+                        }`}
+                      >
+                        <CoverImage
+                          src={vinyl.coverImage}
+                          alt={`${vinyl.title} 封面`}
+                          title={vinyl.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     </button>
 
                     <div className="p-2 sm:p-3 flex flex-col gap-1.5">
@@ -741,9 +896,17 @@ export function VinylShelfView({
                           type="button"
                           onClick={() => handleQuickSpin(vinyl)}
                           aria-label={`记录聆听 ${vinyl.title}`}
-                          className="h-[26px] px-1.5 rounded-md bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] text-[11px] font-medium inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer"
+                          className={`h-[26px] px-1.5 rounded-md border text-[11px] font-medium inline-flex items-center justify-center gap-0.5 shrink-0 cursor-pointer transition-colors ${
+                            isSpinning
+                              ? "bg-[#2557D6] text-white border-[#2557D6]"
+                              : "bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border-[#E2E5EA]"
+                          }`}
                         >
-                          <Play className="w-2.5 h-2.5 fill-current" />
+                          {isSpinning ? (
+                            <Disc3 className="w-2.5 h-2.5 animate-spin" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          )}
                           <span>+1</span>
                         </button>
                       </div>
@@ -769,14 +932,37 @@ export function VinylShelfView({
                       onClick={() => onSelectVinyl(vinyl)}
                       className="relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer group focus-visible:outline-2 focus-visible:outline-[#2557D6] shrink-0"
                     >
-                      <CoverImage
-                        src={vinyl.coverImage}
-                        alt={`${vinyl.title} 封面`}
-                        title={vinyl.title}
-                        className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03] ${
-                          isSpinning ? "animate-vinyl-spin" : ""
+                      <div
+                        aria-hidden="true"
+                        className={`absolute right-0.5 top-1/2 -translate-y-1/2 w-[78%] h-[78%] flex items-center justify-center transition-all duration-300 pointer-events-none ${
+                          isSpinning
+                            ? "opacity-100 translate-x-0"
+                            : "opacity-0 translate-x-2 group-hover:opacity-100 group-hover:translate-x-0"
                         }`}
-                      />
+                      >
+                        <div
+                          key={isSpinning ? `spin4-${spinAnimKey}` : "idle4"}
+                          className={`w-full h-full ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                        >
+                          <VinylDiscGraphic
+                            preset={getDiscColorPreset(vinyl.discColor)}
+                            size={100}
+                            className="w-full h-full"
+                          />
+                        </div>
+                      </div>
+                      <div
+                        className={`relative z-10 w-full h-full gl-sleeve-frame transition-transform duration-300 shadow-[2px_0_8px_rgba(0,0,0,0.16)] ${
+                          isSpinning ? "-translate-x-[32%]" : "group-hover:-translate-x-[12%]"
+                        }`}
+                      >
+                        <CoverImage
+                          src={vinyl.coverImage}
+                          alt={`${vinyl.title} 封面`}
+                          title={vinyl.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     </button>
 
                     <div className="p-1.5 sm:p-2 flex flex-col gap-1">
@@ -804,9 +990,17 @@ export function VinylShelfView({
                           onClick={() => handleQuickSpin(vinyl)}
                           aria-label={`记录聆听 ${vinyl.title}`}
                           title="聆听 +1"
-                          className="w-5 h-5 rounded bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] inline-flex items-center justify-center shrink-0 cursor-pointer"
+                          className={`w-5 h-5 rounded border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                            isSpinning
+                              ? "bg-[#2557D6] text-white border-[#2557D6]"
+                              : "bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border-[#E2E5EA]"
+                          }`}
                         >
-                          <Play className="w-2.5 h-2.5 fill-current" />
+                          {isSpinning ? (
+                            <Disc3 className="w-2.5 h-2.5 animate-spin" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -827,14 +1021,40 @@ export function VinylShelfView({
                       <button
                         type="button"
                         onClick={() => onSelectVinyl(vinyl)}
-                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0 cursor-pointer"
+                        className={`relative w-14 h-14 sm:w-16 sm:h-16 shrink-0 cursor-pointer transition-all ${
+                          isSpinning ? "mr-3" : ""
+                        }`}
                       >
-                        <CoverImage
-                          src={vinyl.coverImage}
-                          alt={`${vinyl.title} 封面`}
-                          title={vinyl.title}
-                          className={`w-full h-full object-cover ${isSpinning ? "animate-vinyl-spin" : ""}`}
-                        />
+                        <div
+                          aria-hidden="true"
+                          className={`absolute top-1/2 -translate-y-1/2 right-0 w-12 h-12 sm:w-14 sm:h-14 transition-all duration-300 pointer-events-none ${
+                            isSpinning ? "opacity-100 translate-x-4" : "opacity-0 translate-x-0"
+                          }`}
+                        >
+                          <div
+                            key={isSpinning ? `spinL-${spinAnimKey}` : "idleL"}
+                            className={`w-full h-full ${isSpinning ? "animate-vinyl-spin" : ""}`}
+                          >
+                            <VinylDiscGraphic
+                              preset={getDiscColorPreset(vinyl.discColor)}
+                              size={56}
+                              className="w-full h-full drop-shadow-xs"
+                            />
+                          </div>
+                        </div>
+                        <div
+                          className={`relative z-10 w-full h-full rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] gl-sleeve-frame transition-transform duration-300 ${
+                            isSpinning ? "-translate-x-1" : ""
+                          }`}
+                        >
+                          <CoverImage
+                            src={vinyl.coverImage}
+                            alt={`${vinyl.title} 封面`}
+                            title={vinyl.title}
+                            compact
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
                       </button>
 
                       <div className="min-w-0 flex-1">
@@ -870,10 +1090,18 @@ export function VinylShelfView({
                         <button
                           type="button"
                           onClick={() => handleQuickSpin(vinyl)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-lg bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border border-[#E2E5EA] hover:border-[#2557D6] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                          className={`min-h-[40px] px-3 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                            isSpinning
+                              ? "bg-[#2557D6] text-white border-[#2557D6]"
+                              : "bg-[#F6F7F8] hover:bg-[#2557D6] hover:text-white text-[#111318] border-[#E2E5EA] hover:border-[#2557D6]"
+                          }`}
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          <span className="hidden sm:inline">聆听 +1</span>
+                          {isSpinning ? (
+                            <Disc3 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                          <span className="hidden sm:inline">{isSpinning ? "放碟中" : "聆听 +1"}</span>
                           <span className="sm:hidden">+1</span>
                         </button>
                       </div>
@@ -947,6 +1175,12 @@ export function VinylShelfView({
           </div>
         </>
       )}
+      <PosterExportModal
+        isOpen={isPosterModalOpen}
+        onClose={() => setIsPosterModalOpen(false)}
+        mode="grid3x3"
+        vinyls={vinyls}
+      />
     </section>
   );
 }

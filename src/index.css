@@ -313,6 +313,204 @@ html[data-color-mode="dark"] .rounded-2xl.bg-white {
   }
 }
 
+/* ==================== Festival Theme Atmospheres ==================== */
+
+/* Christmas Winter Night: frosted Nordic window (light) / fireside pine glow (dark) */
+html[data-theme-preset="christmas"]:not([data-has-bg="true"]) .gl-app-shell {
+  background-image:
+    radial-gradient(ellipse 90% 42% at 50% -10%, rgba(125, 179, 224, 0.22), transparent 65%),
+    radial-gradient(ellipse 60% 35% at 92% 8%, rgba(243, 198, 105, 0.12), transparent 60%);
+}
+
+html[data-theme-preset="christmas"][data-color-mode="dark"]:not([data-has-bg="true"]) .gl-app-shell {
+  background-image:
+    radial-gradient(ellipse 85% 40% at 50% -8%, rgba(243, 198, 105, 0.16), transparent 65%),
+    radial-gradient(ellipse 65% 40% at 12% 16%, rgba(34, 197, 94, 0.1), transparent 60%),
+    radial-gradient(ellipse 55% 35% at 88% 85%, rgba(240, 107, 107, 0.09), transparent 60%);
+}
+
+html[data-theme-preset="christmas"][data-color-mode="dark"] article.bg-white,
+html[data-theme-preset="christmas"][data-color-mode="dark"] .rounded-2xl.bg-white {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 196, 0.09),
+    0 2px 12px rgba(0, 0, 0, 0.18);
+}
+
+/* Lunar Horse Year (丙午): warm Xuan paper + gold trim (light) / black-gold lacquerware (dark) */
+html[data-theme-preset="cny"]:not([data-has-bg="true"]) .gl-app-shell {
+  background-image:
+    radial-gradient(ellipse 80% 38% at 50% -10%, rgba(234, 179, 77, 0.16), transparent 65%),
+    radial-gradient(ellipse 55% 30% at 10% 6%, rgba(198, 40, 30, 0.07), transparent 60%);
+}
+
+html[data-theme-preset="cny"][data-color-mode="dark"]:not([data-has-bg="true"]) .gl-app-shell {
+  background-image:
+    radial-gradient(ellipse 85% 42% at 50% -10%, rgba(244, 106, 80, 0.17), transparent 64%),
+    radial-gradient(ellipse 65% 36% at 85% 12%, rgba(234, 179, 77, 0.13), transparent 60%);
+}
+
+html[data-theme-preset="cny"] article.bg-white,
+html[data-theme-preset="cny"] .rounded-2xl.bg-white {
+  box-shadow: inset 0 1px 0 rgba(234, 179, 77, 0.16);
+}
+
+html[data-theme-preset="cny"][data-color-mode="dark"] article.bg-white,
+html[data-theme-preset="cny"][data-color-mode="dark"] .rounded-2xl.bg-white {
+  box-shadow:
+    inset 0 1px 0 rgba(234, 179, 77, 0.2),
+    0 2px 14px rgba(0, 0, 0, 0.26);
+}
+
+/* Subtle bottom-border Christmas micro fairy-lights string */
+@keyframes christmasTwinkle {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.gl-christmas-lights {
+  height: 5px;
+  width: 100%;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle 2px at 14px 2.5px, #f3c669 90%, transparent 100%),
+    radial-gradient(circle 2px at 38px 2.5px, #ef4444 90%, transparent 100%),
+    radial-gradient(circle 2px at 62px 2.5px, #22c55e 90%, transparent 100%),
+    radial-gradient(circle 2px at 86px 2.5px, #fde68a 90%, transparent 100%);
+  background-size: 96px 5px;
+  background-repeat: repeat-x;
+}
+
+.gl-christmas-lights-twinkle {
+  animation: christmasTwinkle 3.2s ease-in-out infinite;
+}
+
+/* Subtle bottom-border CNY gold & vermilion lacquer hairline */
+.gl-cny-trim {
+  height: 3px;
+  width: 100%;
+  pointer-events: none;
+  background-image:
+    linear-gradient(
+      90deg,
+      rgba(198, 40, 30, 0.85) 0%,
+      rgba(234, 179, 77, 0.95) 25%,
+      rgba(198, 40, 30, 0.85) 50%,
+      rgba(234, 179, 77, 0.95) 75%,
+      rgba(198, 40, 30, 0.85) 100%
+    );
+  opacity: 0.78;
+}
+
+.gl-cny-seal {
+  background-color: var(--gl-accent);
+  color: #fff7ed;
+  border: 1px solid color-mix(in srgb, var(--gl-gold, #eab34d) 70%, transparent);
+  box-shadow: 0 1px 3px rgba(198, 40, 30, 0.25);
+}
+
+/* Spin button celebration burst particles */
+.gl-burst-snow {
+  text-shadow:
+    0 1px 4px rgba(14, 116, 144, 0.36),
+    0 0 8px rgba(186, 230, 253, 0.72);
+}
+
+.gl-burst-cny {
+  text-shadow:
+    0 1px 4px rgba(146, 64, 14, 0.42),
+    0 0 8px rgba(251, 191, 36, 0.75);
+}
+
+@keyframes glBurst0 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  18% { opacity: 1; transform: translate(-18px, -22px) scale(1.22) rotate(-25deg); }
+  100% { opacity: 0; transform: translate(-48px, -68px) scale(1.05) rotate(-75deg); }
+}
+@keyframes glBurst1 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  18% { opacity: 1; transform: translate(16px, -24px) scale(1.2) rotate(30deg); }
+  100% { opacity: 0; transform: translate(38px, -64px) scale(1.05) rotate(80deg); }
+}
+@keyframes glBurst2 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.5) rotate(0deg); }
+  18% { opacity: 1; transform: translate(-4px, -28px) scale(1.28) rotate(15deg); }
+  100% { opacity: 0; transform: translate(-10px, -82px) scale(1.1) rotate(55deg); }
+}
+@keyframes glBurst3 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  18% { opacity: 1; transform: translate(-26px, -10px) scale(1.15) rotate(-35deg); }
+  100% { opacity: 0; transform: translate(-64px, -36px) scale(0.95) rotate(-95deg); }
+}
+@keyframes glBurst4 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  18% { opacity: 1; transform: translate(24px, -12px) scale(1.15) rotate(35deg); }
+  100% { opacity: 0; transform: translate(52px, -34px) scale(0.95) rotate(95deg); }
+}
+@keyframes glBurst5 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  18% { opacity: 1; transform: translate(8px, -26px) scale(1.2) rotate(40deg); }
+  100% { opacity: 0; transform: translate(20px, -78px) scale(1) rotate(110deg); }
+}
+@keyframes glBurst6 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4) rotate(0deg); }
+  20% { opacity: 1; transform: translate(-14px, -18px) scale(1.18) rotate(-20deg); }
+  100% { opacity: 0; transform: translate(-30px, -54px) scale(0.9) rotate(-65deg); }
+}
+@keyframes glBurst7 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4) rotate(0deg); }
+  20% { opacity: 1; transform: translate(12px, -18px) scale(1.16) rotate(25deg); }
+  100% { opacity: 0; transform: translate(28px, -50px) scale(0.9) rotate(70deg); }
+}
+@keyframes glBurst8 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  20% { opacity: 1; transform: translate(-24px, 4px) scale(1.1) rotate(-30deg); }
+  100% { opacity: 0; transform: translate(-54px, 14px) scale(0.85) rotate(-85deg); }
+}
+@keyframes glBurst9 {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.45) rotate(0deg); }
+  20% { opacity: 1; transform: translate(20px, 6px) scale(1.1) rotate(30deg); }
+  100% { opacity: 0; transform: translate(42px, 16px) scale(0.85) rotate(85deg); }
+}
+
+@keyframes glBurstGentle {
+  0% { opacity: 0; transform: translateY(-18px) scale(0.8); }
+  25% { opacity: 1; transform: translateY(-28px) scale(1.1); }
+  100% { opacity: 0; transform: translateY(-38px) scale(0.95); }
+}
+
+.gl-burst-p0 { animation: glBurst0 1.2s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p1 { animation: glBurst1 1.24s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p2 { animation: glBurst2 1.32s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p3 { animation: glBurst3 1.18s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p4 { animation: glBurst4 1.18s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p5 { animation: glBurst5 1.35s cubic-bezier(0.16, 0.84, 0.3, 1) forwards; }
+.gl-burst-p6 { animation: glBurst6 1.12s cubic-bezier(0.16, 0.84, 0.3, 1) 50ms both; }
+.gl-burst-p7 { animation: glBurst7 1.15s cubic-bezier(0.16, 0.84, 0.3, 1) 70ms both; }
+.gl-burst-p8 { animation: glBurst8 1.08s cubic-bezier(0.16, 0.84, 0.3, 1) 40ms both; }
+.gl-burst-p9 { animation: glBurst9 1.08s cubic-bezier(0.16, 0.84, 0.3, 1) 40ms both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gl-christmas-lights-twinkle {
+    animation: none;
+  }
+  .gl-burst-p0,
+  .gl-burst-p1,
+  .gl-burst-p2,
+  .gl-burst-p3,
+  .gl-burst-p4,
+  .gl-burst-p5,
+  .gl-burst-p6,
+  .gl-burst-p7,
+  .gl-burst-p8,
+  .gl-burst-p9 {
+    animation: glBurstGentle 1.1s ease-out forwards;
+  }
+}
+
 /* Prevent iOS Safari / mobile WebView auto-zoom when focusing inputs < 16px */
 @media (hover: none) and (pointer: coarse), (max-width: 767px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),

@@ -4,10 +4,27 @@ import {
   generateGrid3x3Poster,
   generateSingleVinylPoster,
 } from "../lib/posterGenerator";
-import type { PosterOutput, PosterTheme } from "../lib/posterGenerator";
+import type {
+  PosterGridSize,
+  PosterOutput,
+  PosterTheme,
+} from "../lib/posterGenerator";
+import { useThemeRuntime } from "../lib/themeContext";
 import type { VinylRecord } from "../types/vinyl";
 
 type GridSelectionMode = "most_played" | "recent" | "random";
+
+function getDefaultTitleForGridSize(size: PosterGridSize): string {
+  if (size === "2x2") return "我的黑胶四宫格";
+  if (size === "4x4") return "我的黑胶十六宫格";
+  return "我的黑胶九宫格";
+}
+
+function getGridSizeDisplayLabel(size: PosterGridSize): string {
+  if (size === "2x2") return "2×2";
+  if (size === "4x4") return "4×4";
+  return "3×3";
+}
 
 interface PosterExportModalProps {
   isOpen: boolean;
@@ -15,6 +32,7 @@ interface PosterExportModalProps {
   mode: "grid3x3" | "single";
   vinyls: VinylRecord[];
   singleVinyl?: VinylRecord | null;
+  initialGridSize?: PosterGridSize;
 }
 
 function detectIosLikeDevice(): boolean {
@@ -42,10 +60,15 @@ export function PosterExportModal({
   mode,
   vinyls,
   singleVinyl,
+  initialGridSize = "3x3",
 }: PosterExportModalProps) {
+  const { preset: activeSiteTheme } = useThemeRuntime();
   const [theme, setTheme] = useState<PosterTheme>("editorial");
+  const [gridSize, setGridSize] = useState<PosterGridSize>(initialGridSize);
   const [gridMode, setGridMode] = useState<GridSelectionMode>("most_played");
-  const [gridTitle, setGridTitle] = useState("我的黑胶九宫格");
+  const [gridTitle, setGridTitle] = useState(() =>
+    getDefaultTitleForGridSize(initialGridSize)
+  );
   const [showCaptions, setShowCaptions] = useState(true);
   const [randomSeed, setRandomSeed] = useState(0);
   const [posterOutput, setPosterOutput] = useState<PosterOutput | null>(null);
@@ -56,6 +79,35 @@ export function PosterExportModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
+  const prevOpenRef = useRef(false);
+
+  const cellCount = gridSize === "2x2" ? 4 : gridSize === "4x4" ? 16 : 9;
+
+  function applyGridSizeChange(nextSize: PosterGridSize) {
+    setGridSize(nextSize);
+    setGridTitle((prev) => {
+      if (
+        prev === "我的黑胶四宫格" ||
+        prev === "我的黑胶九宫格" ||
+        prev === "我的黑胶十六宫格"
+      ) {
+        return getDefaultTitleForGridSize(nextSize);
+      }
+      return prev;
+    });
+  }
+
+  useEffect(() => {
+    if (isOpen && !prevOpenRef.current) {
+      if (activeSiteTheme === "christmas") {
+        setTheme("christmas");
+      } else if (activeSiteTheme === "cny") {
+        setTheme("cny");
+      }
+      applyGridSizeChange(initialGridSize);
+    }
+    prevOpenRef.current = isOpen;
+  }, [isOpen, activeSiteTheme, initialGridSize]);
 
   const isIos = useMemo(() => detectIosLikeDevice(), []);
 
@@ -70,23 +122,23 @@ export function PosterExportModal({
     if (gridMode === "most_played") {
       return list
         .sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || b.createdAt - a.createdAt)
-        .slice(0, 9);
+        .slice(0, cellCount);
     }
     if (gridMode === "recent") {
-      return list.sort((a, b) => b.createdAt - a.createdAt).slice(0, 9);
+      return list.sort((a, b) => b.createdAt - a.createdAt).slice(0, cellCount);
     }
     for (let i = list.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [list[i], list[j]] = [list[j], list[i]];
     }
-    return list.slice(0, 9);
-  }, [mode, vinyls, gridMode, randomSeed]);
+    return list.slice(0, cellCount);
+  }, [mode, vinyls, gridMode, randomSeed, cellCount]);
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const filename =
     mode === "single" && singleVinyl
       ? `groovelog-${singleVinyl.title.replace(/[^\p{L}\p{N}_-]+/gu, "-") || "vinyl"}-${dateStamp}.png`
-      : `groovelog-3x3-${dateStamp}.png`;
+      : `groovelog-${gridSize}-${dateStamp}.png`;
 
   useEffect(() => {
     return () => {
@@ -119,6 +171,7 @@ export function PosterExportModal({
                 totalSpins,
                 theme,
                 showCaptions,
+                gridSize,
               });
         if (!active) {
           URL.revokeObjectURL(output.objectUrl);
@@ -151,6 +204,7 @@ export function PosterExportModal({
     singleVinyl,
     gridItems,
     gridTitle,
+    gridSize,
     vinyls.length,
     totalSpins,
     theme,
@@ -236,7 +290,11 @@ export function PosterExportModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={mode === "single" ? "生成单张晒碟海报" : "生成 3×3 黑胶九宫格海报"}
+        aria-label={
+          mode === "single"
+            ? "生成单张晒碟海报"
+            : `生成 ${getGridSizeDisplayLabel(gridSize)} 黑胶海报`
+        }
         className="w-full md:max-w-2xl bg-white rounded-t-3xl md:rounded-2xl border border-[#E2E5EA] max-h-[92dvh] flex flex-col overflow-hidden"
       >
         <div className="md:hidden w-10 h-1.5 bg-[#D1D5DB] rounded-full mx-auto mt-3 shrink-0" />
@@ -245,7 +303,9 @@ export function PosterExportModal({
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[#2557D6] shrink-0" />
             <h2 className="font-display text-base md:text-lg font-semibold text-[#111318] truncate">
-              {mode === "single" ? "单张黑胶纪念海报" : "3×3 黑胶晒碟九宫格海报"}
+              {mode === "single"
+                ? "单张黑胶纪念海报"
+                : `${getGridSizeDisplayLabel(gridSize)} 黑胶晒碟海报`}
             </h2>
           </div>
           <button
@@ -263,42 +323,61 @@ export function PosterExportModal({
           <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-medium text-[#111318]">海报风格</span>
-              <div className="flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setTheme("editorial")}
-                  className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    theme === "editorial"
-                      ? "bg-white text-[#111318] shadow-xs"
-                      : "text-[#5B6270]"
-                  }`}
-                >
-                  刊物浅色风
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTheme("obsidian")}
-                  className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                    theme === "obsidian"
-                      ? "bg-white text-[#111318] shadow-xs"
-                      : "text-[#5B6270]"
-                  }`}
-                >
-                  黑胶暗房风
-                </button>
+              <div className="flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-lg flex-wrap">
+                {(
+                  [
+                    { id: "editorial", label: "刊物浅色风" },
+                    { id: "obsidian", label: "黑胶暗房风" },
+                    { id: "christmas", label: "圣诞雪夜限定" },
+                    { id: "cny", label: "丙午新春限定" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setTheme(opt.id)}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                      theme === opt.id
+                        ? "bg-white text-[#111318] shadow-xs"
+                        : "text-[#5B6270]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
             {mode === "grid3x3" && (
               <>
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-medium text-[#111318]">九宫格选碟方式</span>
+                  <span className="text-xs font-medium text-[#111318]">宫格排布</span>
+                  <div className="flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-lg">
+                    {(["2x2", "3x3", "4x4"] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => applyGridSizeChange(sz)}
+                        className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-mono font-medium cursor-pointer ${
+                          gridSize === sz
+                            ? "bg-white text-[#111318] shadow-xs"
+                            : "text-[#5B6270]"
+                        }`}
+                      >
+                        {getGridSizeDisplayLabel(sz)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-medium text-[#111318]">选碟方式</span>
                   <div className="flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-lg flex-wrap">
                     {(
                       [
                         { id: "most_played", label: "聆听最多" },
                         { id: "recent", label: "最近入库" },
-                        { id: "random", label: "随机 9 张" },
+                        { id: "random", label: `随机 ${cellCount} 张` },
                       ] as const
                     ).map((opt) => (
                       <button

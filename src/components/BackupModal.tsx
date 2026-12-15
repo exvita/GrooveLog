@@ -38,7 +38,12 @@ export function BackupModal({
       a.download = `groovelog-backup-${dateStr}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      setStatusMessage(`已成功导出 ${data.vinyls.length} 张唱片及全部聆听与档案数据。`);
+      const apiEndpointCount = data.apiConfig?.endpoints?.length || 0;
+      setStatusMessage(
+        `已成功导出 ${data.vinyls.length} 张唱片、档案日志${
+          apiEndpointCount > 0 ? `及 ${apiEndpointCount} 条 API 接口密钥配置` : "与接口设置"
+        }（含密钥，请妥善保管文件）。`
+      );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "导出失败。");
     }
@@ -56,8 +61,11 @@ export function BackupModal({
       const parsed = JSON.parse(text) as GrooveLogBackup;
       await importDatabaseBackup(parsed, importMode);
       await onReloadAll();
+      const restoredApis = parsed.apiConfig?.endpoints?.length || 0;
       setStatusMessage(
-        `已${importMode === "merge" ? "合并" : "覆盖"}导入 ${parsed.vinyls?.length || 0} 张黑胶记录。`
+        `已${importMode === "merge" ? "合并" : "覆盖"}导入 ${
+          parsed.vinyls?.length || 0
+        } 张黑胶记录${restoredApis > 0 ? `及 ${restoredApis} 条 API 接口配置` : ""}。`
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : "导入文件解析失败。");
@@ -96,7 +104,9 @@ export function BackupModal({
 
         <div className="p-5 space-y-5 pb-safe">
           <p className="text-sm text-[#5B6270] leading-relaxed">
-            应用采用免登录纯本地 IndexedDB 存储（包含实拍压缩封面、聆听日志、艺术家档案与想收清单）。建议定期导出 JSON 备份文件，换手机时可直接导入恢复。
+            应用采用免登录纯本地存储（包含实拍压缩封面、聆听日志、艺术家与系列档案、想收清单及已配置的{" "}
+            <strong className="font-medium text-[#111318]">API Key 与模型通道</strong>
+            ）。导出的 JSON 含个人 API 密钥，请妥善保存、切勿公开分享。
           </p>
 
           {statusMessage && (

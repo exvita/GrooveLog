@@ -2041,16 +2041,21 @@ async function startServer() {
     }
   });
 
-  // 2. 获取艺术家生平故事、经历时间线与核心专辑 Checklist
+  // 2. 获取艺术家生平故事、经历时间线与核心专辑 Checklist（支持名称或封面图片识艺人）
   app.post("/api/artist/profile", async (req: Request, res: Response) => {
     try {
-      const { artistName, ownedTitles } = req.body as {
+      const { artistName, coverImage, ownedTitles } = req.body as {
         artistName?: string;
+        coverImage?: string;
         ownedTitles?: string[];
       };
 
-      if (!artistName || !artistName.trim()) {
-        res.status(400).json({ error: "请提供艺术家名称。" });
+      const cleanedName = (artistName || "").trim();
+      const hasCover =
+        typeof coverImage === "string" && coverImage.startsWith("data:image");
+
+      if (!cleanedName && !hasCover) {
+        res.status(400).json({ error: "请提供艺术家名称或唱片封面图片。" });
         return;
       }
 
@@ -2062,7 +2067,10 @@ async function startServer() {
           : "";
 
       const promptText = [
-        `请为黑胶唱片收藏家撰写关于音乐人/乐队「${artistName.trim()}」的中文档案资料。`,
+        hasCover
+          ? "请仔细观察这张唱片/黑胶封面图片，识别出封面对应的个人音乐人或乐队名称（若同时给出参考名称可一并核对），然后为黑胶唱片收藏家撰写该音乐人/乐队的完整中文档案资料。"
+          : `请为黑胶唱片收藏家撰写关于音乐人/乐队「${cleanedName}」的中文档案资料。`,
+        cleanedName && hasCover ? `参考名称：${cleanedName}` : "",
         "需要包含以下内容：",
         "1. 基本生卒信息：birthDate（个人音乐人填准确出生日期，如 1926年5月26日；乐队填成立日期/年份，如 1960年成立）与 deathDate（已故音乐人填逝世日期，如 1991年9月28日；仍在世填“在世”；已解散乐队填解散年份，仍活跃填“活跃中”）。",
         "2. 生平故事与音乐经历：分段撰写其成长背景、音乐启蒙、风格演变与历史地位（内容真实扎实、富有温度），并列出 4 到 6 个关键生涯里程碑时间节点（milestones）。",
@@ -2071,6 +2079,21 @@ async function startServer() {
       ]
         .filter(Boolean)
         .join("\n");
+
+      const parts: AiPartInput[] = [];
+      if (hasCover && coverImage) {
+        const [header, b64] = coverImage.split(",");
+        const mimeMatch = header.match(/data:([^;]+);/);
+        if (b64) {
+          parts.push({
+            inlineData: {
+              mimeType: mimeMatch?.[1] || "image/jpeg",
+              data: b64,
+            },
+          });
+        }
+      }
+      parts.push({ text: promptText });
 
       let validProfile: Record<string, unknown> | null = null;
       let lastValidationError = "档案内容生成不完整，请点击刷新重试。";
@@ -2082,14 +2105,14 @@ async function startServer() {
             parsed = await callExternalAiForJson<Record<string, unknown>>(ext, {
               systemInstruction:
                 "你是专业音乐史档案编辑。必须严格输出合法纯 JSON 对象，严禁输出 markdown 代码块或省略号。",
-              parts: [{ text: promptText }],
+              parts,
               schemaExample:
                 '{"name":"艺人标准名","origin":"国籍与身份","birthDate":"出生/成立日期","deathDate":"逝世/在世/活跃中","primaryGenres":["Jazz"],"biography":["段落1","段落2"],"milestones":[{"year":"1959","title":"标题","description":"经历"}],"discography":[{"title":"专辑名","year":"1959","type":"录音室专辑","description":"亮点"}]}',
             });
           } else {
             const response = await generateContentWithRetry(ai!, {
               model: getRequestGeminiModel(req),
-              contents: promptText,
+              contents: { parts },
               config: {
                 systemInstruction:
                   "你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。",
@@ -2689,7 +2712,7 @@ async function startServer() {
         "",
         "输出要求：",
         "1. selectedId 必须严格等于上述某一行的 id 字符串。",
-        "2. blurb 用 1 句自然有画面感的中文短句（14~32字），营造此刻放唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。",
+        "2. blurb 用 2~3 句细腻有画面感的中文短评（65~120字），结合音乐质感营造此刻落针听唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。",
       ].join("\n");
 
       let parsed: { selectedId?: string; blurb?: string };
@@ -2698,7 +2721,7 @@ async function startServer() {
           systemInstruction:
             "你是黑胶私人选碟主理人。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。",
           parts: [{ text: promptText }],
-          schemaExample: '{"selectedId":"候选列表里的id","blurb":"此刻放一张适合慢慢落针的唱片。"}',
+          schemaExample: '{"selectedId":"候选列表里的id","blurb":"夜色渐沉时最适合把唱针轻轻落在这张唱片上。温润的模拟声底与舒缓律动会慢慢铺满房间，让时间在三十三又三分之一转的旋转里静下来。"}',
         });
       } else {
         const response = await generateContentWithRetry(ai!, {
@@ -2719,7 +2742,7 @@ async function startServer() {
                 },
                 blurb: {
                   type: Type.STRING,
-                  description: "一句14到32字的中文氛围短句，不透露天气参数、定位或推荐方法",
+                  description: "65到120字的2到3句中文氛围与听感描述，不透露天气参数、定位或推荐方法",
                 },
               },
               required: ["selectedId", "blurb"],

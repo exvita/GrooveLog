@@ -1656,12 +1656,15 @@ try {
         sendJson($enriched);
     }
 
-    // 2. Artist Biography + Discography Checklist
+    // 2. Artist Biography + Discography Checklist (supports name or cover image recognition)
     if ($route === '/api/artist/profile') {
         $artistName = trim((string) ($body['artistName'] ?? ''));
+        $coverImage = $body['coverImage'] ?? '';
         $ownedTitles = $body['ownedTitles'] ?? [];
-        if ($artistName === '') {
-            sendJson(['error' => '请提供艺术家名称。'], 400);
+        $hasCover = is_string($coverImage) && strpos($coverImage, 'data:image') === 0;
+
+        if ($artistName === '' && !$hasCover) {
+            sendJson(['error' => '请提供艺术家名称或唱片封面图片。'], 400);
         }
 
         $ownedHint = '';
@@ -1670,13 +1673,29 @@ try {
         }
 
         $promptText = implode("\n", array_filter([
-            "请为黑胶唱片收藏家撰写关于音乐人/乐队「{$artistName}」的中文档案资料。",
+            $hasCover
+                ? '请仔细观察这张唱片/黑胶封面图片，识别出封面对应的个人音乐人或乐队名称（若同时给出参考名称可一并核对），然后为黑胶唱片收藏家撰写该音乐人/乐队的完整中文档案资料。'
+                : "请为黑胶唱片收藏家撰写关于音乐人/乐队「{$artistName}」的中文档案资料。",
+            ($artistName !== '' && $hasCover) ? "参考名称：{$artistName}" : '',
             '需要包含以下内容：',
             '1. 基本生卒信息：birthDate（个人音乐人填准确出生日期，如 1926年5月26日；乐队填成立日期/年份，如 1960年成立）与 deathDate（已故音乐人填逝世日期，如 1991年9月28日；仍在世填“在世”；已解散乐队填解散年份，仍活跃填“活跃中”）。',
             '2. 生平故事与音乐经历：分段撰写其成长背景、音乐启蒙、风格演变与历史地位（内容真实扎实、富有温度），并列出 4 到 6 个关键生涯里程碑时间节点（milestones）。',
             '3. 完整核心专辑 Checklist（discography）：按发行年份从早到晚列出该艺人最核心的 8 到 18 张代表性专辑（以官方录音室专辑为主，可含极具代表性的经典现场专辑，每张标明准确原版专辑名、年份、类型及一句中文听点简评）。',
             $ownedHint,
         ]));
+
+        $parts = [];
+        if ($hasCover && strpos($coverImage, ',') !== false) {
+            [$header, $b64] = explode(',', $coverImage, 2);
+            $mime = 'image/jpeg';
+            if (preg_match('/data:([^;]+);/', $header, $m)) {
+                $mime = $m[1];
+            }
+            if ($b64 !== '') {
+                $parts[] = ['inlineData' => ['mimeType' => $mime, 'data' => $b64]];
+            }
+        }
+        $parts[] = ['text' => $promptText];
 
         $validProfile = null;
         $lastValidationError = '档案内容生成不完整，请点击刷新重试。';
@@ -1687,7 +1706,7 @@ try {
                     $parsed = callExternalAiForJson(
                         $ext,
                         '你是专业音乐史档案编辑。必须严格输出纯 JSON 对象，严禁输出 markdown 代码块或省略号。',
-                        [['text' => $promptText]],
+                        $parts,
                         '{"name":"艺人名","origin":"国籍 · 乐手","birthDate":"1926年","deathDate":"在世","primaryGenres":["Jazz"],"biography":["段落1","段落2"],"milestones":[{"year":"1959","title":"标题","description":"描述"}],"discography":[{"title":"专辑名","year":"1959","type":"录音室专辑","description":"亮点"}]}'
                     );
                 } else {
@@ -1695,7 +1714,7 @@ try {
                         'systemInstruction' => [
                             'parts' => [['text' => '你是专业音乐史档案编辑。必须严格输出符合 responseSchema 的纯 JSON。严禁在 JSON 字符串中输出任何思考过程、WAIT、Do NOT、markdown 代码块（```）或省略号（...）。即使艺人较为小众，也请据实撰写至少 2 段清晰完整的中文生平介绍与已知代表作。']]
                         ],
-                        'contents' => [['role' => 'user', 'parts' => [['text' => $promptText]]]],
+                        'contents' => [['role' => 'user', 'parts' => $parts]],
                         'generationConfig' => [
                             'thinkingConfig' => ['thinkingLevel' => 'LOW'],
                             'responseMimeType' => 'application/json',
@@ -2132,7 +2151,7 @@ try {
             '',
             '输出要求：',
             '1. selectedId 必须严格等于上述某一行的 id 字符串。',
-            '2. blurb 用 1 句自然有画面感的中文短句（14~32字），营造此刻放唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。',
+            '2. blurb 用 2~3 句细腻有画面感的中文短评（65~120字），结合音乐质感营造此刻落针听唱片的氛围；绝对不要提及“算法、系统根据天气/定位/节气推荐、气温数字、经纬度”或解释选碟逻辑。',
         ]);
 
         if ($ext !== null) {
@@ -2140,7 +2159,7 @@ try {
                 $ext,
                 '你是黑胶私人选碟主理人。严格输出合法纯 JSON，禁止输出思考过程或 markdown 代码块。',
                 [['text' => $promptText]],
-                '{"selectedId":"候选列表里的id","blurb":"此刻放一张适合慢慢落针的唱片。"}'
+                '{"selectedId":"候选列表里的id","blurb":"夜色渐沉时最适合把唱针轻轻落在这张唱片上。温润的模拟声底与舒缓律动会慢慢铺满房间，让时间在三十三又三分之一转的旋转里静下来。"}'
             );
         } else {
             $aiRes = callGeminiWithRetry($apiKey, $geminiModel, [
@@ -2156,7 +2175,7 @@ try {
                         'type' => 'OBJECT',
                         'properties' => [
                             'selectedId' => ['type' => 'STRING', 'description' => '必须严格等于候选列表中的某一个 id'],
-                            'blurb' => ['type' => 'STRING', 'description' => '一句14到32字的中文氛围短句，不透露天气参数、定位或推荐方法'],
+                            'blurb' => ['type' => 'STRING', 'description' => '65到120字的2到3句中文氛围与听感描述，不透露天气参数、定位或推荐方法'],
                         ],
                         'required' => ['selectedId', 'blurb'],
                     ],

@@ -36,15 +36,25 @@ import {
 import type { StylusConfig } from "../lib/careLedger";
 import { normalizeArtistKey } from "../lib/db";
 import { DEFAULT_DISC_COLOR_ID, getDiscColorPreset } from "../lib/discColors";
+import type { PosterGridSize } from "../lib/posterGenerator";
+import { useThemeRuntime } from "../lib/themeContext";
 import type { ListeningLog, VinylRecord, WishlistItem } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
 import { PosterExportModal } from "./PosterExportModal";
+import { SpinBurst } from "./SpinBurst";
 import { VinylDiscGraphic } from "./VinylDiscPreview";
+
+export interface AmbientPickState {
+  vinylId: string;
+  blurb: string;
+}
 
 interface StatsViewProps {
   vinyls: VinylRecord[];
   logs: ListeningLog[];
   wishlist: WishlistItem[];
+  ambientPick: AmbientPickState | null;
+  onAmbientPickChange: (next: AmbientPickState | null) => void;
   onSelectVinyl: (vinyl: VinylRecord) => void;
   onSpinVinyl?: (vinyl: VinylRecord) => void;
   onUpdateGenres: (sourceGenres: string[], targetGenre: string) => Promise<number>;
@@ -54,6 +64,8 @@ export function StatsView({
   vinyls,
   logs,
   wishlist,
+  ambientPick,
+  onAmbientPickChange,
   onSelectVinyl,
   onSpinVinyl,
   onUpdateGenres,
@@ -65,20 +77,18 @@ export function StatsView({
   const [mergeTargetName, setMergeTargetName] = useState("");
   const [isUpdatingGenres, setIsUpdatingGenres] = useState(false);
   const [expandedColorId, setExpandedColorId] = useState<string | null>(null);
+  const [posterGridSize, setPosterGridSize] = useState<PosterGridSize>("3x3");
   const [isPosterModalOpen, setIsPosterModalOpen] = useState(false);
 
-  // b3: AI Ambient Vinyl Picker (replaces old zero-AI random picker; method stays hidden)
+  // b3: AI Ambient Vinyl Picker (default blank; only picks when user clicks 「换一张」)
   const [geoPromptStatus, setGeoPromptStatusState] = useState<GeoPromptStatus>(() =>
     getGeoPromptStatus()
   );
-  const [ambientPickId, setAmbientPickId] = useState<string | null>(null);
-  const [ambientBlurb, setAmbientBlurb] = useState<string>(
-    "给转盘落一次针，听一张此刻与空气合拍的唱片。"
-  );
   const [isAmbientPicking, setIsAmbientPicking] = useState(false);
   const [isAmbientSpinning, setIsAmbientSpinning] = useState(false);
+  const [ambientBurstKey, setAmbientBurstKey] = useState(0);
+  const { preset: themePreset } = useThemeRuntime();
   const recentPickIdsRef = useRef<string[]>([]);
-  const autoPickedOnceRef = useRef(false);
 
   // b4: Stylus lifespan & care ledger state
   const [stylusConfig, setStylusConfig] = useState<StylusConfig>(() => loadStylusConfig());
@@ -156,11 +166,13 @@ export function StatsView({
         }>(res);
 
         if (res.ok && payload.selectedId && vinyls.some((v) => v.id === payload.selectedId)) {
-          setAmbientPickId(payload.selectedId);
           recentPickIdsRef.current = [...recentPickIdsRef.current.slice(-8), payload.selectedId];
-          if (payload.blurb?.trim()) {
-            setAmbientBlurb(payload.blurb.trim());
-          }
+          onAmbientPickChange({
+            vinylId: payload.selectedId,
+            blurb:
+              payload.blurb?.trim() ||
+              "夜色渐缓时最适合把唱针轻轻落在这张唱片上。温润的模拟声底与舒缓律动会慢慢铺满房间，让此刻时间慢慢静下来。",
+          });
           return;
         }
         throw new Error("fallback");
@@ -170,50 +182,50 @@ export function StatsView({
         const finalPool = pool.length > 0 ? pool : vinyls;
         const chosen = finalPool[Math.floor(Math.random() * finalPool.length)];
         if (chosen) {
-          setAmbientPickId(chosen.id);
           recentPickIdsRef.current = [...recentPickIdsRef.current.slice(-8), chosen.id];
-          setAmbientBlurb("此刻正好适合给转盘落针，听一段不赶时间的音乐。");
+          onAmbientPickChange({
+            vinylId: chosen.id,
+            blurb:
+              "此刻正好适合给转盘落针，听一段不赶时间的音乐。让黑胶沟槽里的温暖声响陪着你，把忙碌的思绪先搁在一旁。",
+          });
         }
       } finally {
         setIsAmbientPicking(false);
       }
     },
-    [vinyls]
+    [vinyls, onAmbientPickChange]
   );
 
   useEffect(() => {
     if (vinyls.length === 0) {
-      setAmbientPickId(null);
+      if (ambientPick !== null) onAmbientPickChange(null);
       return;
     }
-    if (geoPromptStatus !== "pending" && !autoPickedOnceRef.current) {
-      autoPickedOnceRef.current = true;
-      void runAmbientPick();
-    } else if (ambientPickId && !vinyls.some((v) => v.id === ambientPickId)) {
-      setAmbientPickId(vinyls[0].id);
+    if (ambientPick && !vinyls.some((v) => v.id === ambientPick.vinylId)) {
+      onAmbientPickChange(null);
     }
-  }, [vinyls, geoPromptStatus, ambientPickId, runAmbientPick]);
+  }, [vinyls, ambientPick, onAmbientPickChange]);
 
   const ambientVinyl = useMemo(() => {
-    if (vinyls.length === 0) return null;
-    if (!ambientPickId) return vinyls[0];
-    return vinyls.find((v) => v.id === ambientPickId) || vinyls[0];
-  }, [vinyls, ambientPickId]);
+    if (!ambientPick || vinyls.length === 0) return null;
+    return vinyls.find((v) => v.id === ambientPick.vinylId) || null;
+  }, [vinyls, ambientPick]);
 
   async function handleAllowGeoForAmbientPick() {
-    const coords = await requestBrowserCoordinates();
-    const nextStatus: GeoPromptStatus = coords ? "granted" : "declined";
-    setGeoPromptStatus(nextStatus);
-    setGeoPromptStatusState(nextStatus);
-    autoPickedOnceRef.current = true;
-    await runAmbientPick(coords);
+    setIsAmbientPicking(true);
+    try {
+      const coords = await requestBrowserCoordinates();
+      const nextStatus: GeoPromptStatus = coords ? "granted" : "declined";
+      setGeoPromptStatus(nextStatus);
+      setGeoPromptStatusState(nextStatus);
+    } finally {
+      setIsAmbientPicking(false);
+    }
   }
 
-  async function handleSkipGeoForAmbientPick() {
+  function handleSkipGeoForAmbientPick() {
     setGeoPromptStatus("declined");
     setGeoPromptStatusState("declined");
-    autoPickedOnceRef.current = true;
-    await runAmbientPick(null);
   }
 
   function handleSaveStylusConfig(e: FormEvent) {
@@ -260,7 +272,7 @@ export function StatsView({
           b.playCount - a.playCount ||
           (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0)
       )
-      .slice(0, 6);
+      .slice(0, 5);
   }, [vinyls]);
 
   const genreStats = useMemo(() => {
@@ -325,7 +337,7 @@ export function StatsView({
     return logs
       .map((l) => ({ log: l, vinyl: vinylMap.get(l.vinylId) }))
       .filter((x): x is { log: ListeningLog; vinyl: VinylRecord } => Boolean(x.vinyl))
-      .slice(0, 12);
+      .slice(0, 5);
   }, [logs, vinyls]);
 
   const affectedMergeCount = useMemo(() => {
@@ -410,182 +422,256 @@ export function StatsView({
 
   return (
     <section className="w-full max-w-7xl mx-auto px-4 md:px-6 py-5 md:py-8 space-y-6 overflow-x-hidden">
-      <div className="pb-5 border-b border-[#E2E5EA] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+      <div className="pb-5 border-b border-[#E2E5EA] space-y-4">
         <div>
           <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
             聆听统计与放碟轨迹
           </h1>
           <p className="mt-1 text-sm text-[#5B6270]">
-            记录黑胶转盘上的每一次转动、流派分布与盘面色彩档案
+            {themePreset === "christmas"
+              ? "Winter Vinyl · 冬夜暖炉与旋转的黑胶"
+              : themePreset === "cny"
+                ? "丙午岁新 · 天马听歌时，记录每一次转动"
+                : "记录黑胶转盘上的每一次转动、流派分布与盘面色彩档案"}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsPosterModalOpen(true)}
-          className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#2557D6] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0 cursor-pointer transition-colors"
-        >
-          <ImagePlus className="w-4 h-4 text-[#2557D6]" />
-          <span>生成 3×3 藏品海报</span>
-        </button>
-      </div>
-
-      {/* b3: AI Ambient Vinyl Picker (method intentionally hidden) */}
-      {ambientVinyl && (
-        <div className="bg-white border border-[#E2E5EA] rounded-2xl p-4 md:p-5 space-y-4">
-          {geoPromptStatus === "pending" ? (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
-              <div className="flex items-start gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2557D6] flex items-center justify-center shrink-0 mt-0.5">
-                  <MapPin className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#111318]">
-                    开启位置参考以优化情绪/场景点歌推荐
-                  </p>
-                  <p className="text-xs text-[#5B6270] mt-0.5 leading-relaxed">
-                    授权后将静默用于感知当地气候氛围，从你的架上随机挑选更合拍的黑胶；暂不开启也可随时使用。
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+        <div className="flex items-center justify-center gap-2 w-full">
+          <div
+            role="group"
+            aria-label="海报宫格尺寸"
+            className="flex items-center gap-0.5 p-1 bg-[#EBEDF0] rounded-xl"
+          >
+            {(["2x2", "3x3", "4x4"] as const).map((sz) => {
+              const active = posterGridSize === sz;
+              const label = sz === "2x2" ? "2×2" : sz === "3x3" ? "3×3" : "4×4";
+              return (
                 <button
+                  key={sz}
                   type="button"
-                  disabled={isAmbientPicking}
-                  onClick={() => void handleSkipGeoForAmbientPick()}
-                  className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] cursor-pointer"
-                >
-                  暂不开启，直接推荐
-                </button>
-                <button
-                  type="button"
-                  disabled={isAmbientPicking}
-                  onClick={() => void handleAllowGeoForAmbientPick()}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  {isAmbientPicking ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  <span>允许定位并推荐</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <button
-                type="button"
-                onClick={() => onSelectVinyl(ambientVinyl)}
-                className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer group"
-              >
-                <div
-                  className={`relative w-16 h-16 sm:w-[76px] sm:h-[76px] shrink-0 transition-all duration-300 ${
-                    isAmbientSpinning ? "mr-4" : ""
+                  onClick={() => setPosterGridSize(sz)}
+                  aria-pressed={active}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-mono font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? "bg-white text-[#111318] shadow-xs"
+                      : "text-[#5B6270] hover:text-[#111318]"
                   }`}
                 >
-                  <div
-                    aria-hidden="true"
-                    className={`absolute top-1/2 -translate-y-1/2 right-0 w-14 h-14 sm:w-16 sm:h-16 transition-all duration-300 pointer-events-none ${
-                      isAmbientSpinning
-                        ? "opacity-100 translate-x-5"
-                        : "opacity-0 translate-x-0 group-hover:opacity-100 group-hover:translate-x-2"
-                    }`}
-                  >
-                    <div className={`w-full h-full ${isAmbientSpinning ? "animate-vinyl-spin" : ""}`}>
-                      <VinylDiscGraphic
-                        preset={getDiscColorPreset(ambientVinyl.discColor)}
-                        size={64}
-                        className="w-full h-full drop-shadow-xs"
-                      />
-                    </div>
-                  </div>
-                  <div
-                    className={`relative z-10 w-full h-full rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] gl-sleeve-frame transition-transform duration-300 ${
-                      isAmbientSpinning ? "-translate-x-1" : ""
-                    }`}
-                  >
-                    <CoverImage
-                      src={ambientVinyl.coverImage}
-                      alt={ambientVinyl.title}
-                      title={ambientVinyl.title}
-                      compact
-                      className="w-full h-full object-cover"
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsPosterModalOpen(true)}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#2557D6] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ImagePlus className="w-4 h-4 text-[#2557D6]" />
+            <span>生成海报</span>
+          </button>
+        </div>
+      </div>
+
+      {/* b3: AI Ambient Vinyl Picker (default blank; updates only when clicking 「换一张」) */}
+      <div className="bg-white border border-[#E2E5EA] rounded-2xl p-4 md:p-5 space-y-4">
+        {geoPromptStatus === "pending" ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[#EEF4FF] text-[#2557D6] flex items-center justify-center shrink-0 mt-0.5">
+                <MapPin className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#111318]">
+                  开启位置参考以优化情绪/场景点歌推荐
+                </p>
+                <p className="text-xs text-[#5B6270] mt-0.5 leading-relaxed">
+                  授权后将静默用于感知当地气候氛围，帮你从架上挑选更合拍的黑胶；暂不开启也可随时使用。
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:min-w-[300px] shrink-0">
+              <button
+                type="button"
+                disabled={isAmbientPicking}
+                onClick={handleSkipGeoForAmbientPick}
+                className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] inline-flex items-center justify-center whitespace-nowrap cursor-pointer"
+              >
+                暂不开启定位
+              </button>
+              <button
+                type="button"
+                disabled={isAmbientPicking}
+                onClick={() => void handleAllowGeoForAmbientPick()}
+                className="w-full min-h-[40px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                {isAmbientPicking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <MapPin className="w-3.5 h-3.5" />
+                )}
+                <span>允许开启定位</span>
+              </button>
+            </div>
+          </div>
+        ) : !ambientVinyl ? (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F6F7F8] flex items-center justify-center shrink-0">
+                <Disc3
+                  className={`w-6 h-6 text-[#8D95A5] ${isAmbientPicking ? "animate-spin text-[#2557D6]" : ""}`}
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#2557D6]">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>此刻点碟</span>
+                </div>
+                <p className="text-sm font-medium text-[#111318] mt-1">
+                  {isAmbientPicking
+                    ? "正在结合此刻氛围为你挑选黑胶..."
+                    : "此刻点碟默认留白"}
+                </p>
+                <p className="text-xs text-[#5B6270] mt-0.5 leading-relaxed">
+                  {isAmbientPicking
+                    ? "请稍候片刻，唱针马上就位。"
+                    : "点击右侧「换一张」即可为你随机挑选一张与此时氛围合拍的黑胶唱片。"}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                disabled={isAmbientPicking}
+                onClick={() => void runAmbientPick()}
+                className="min-h-[40px] px-4 py-1.5 rounded-lg border border-[#2557D6] bg-[#EEF4FF] hover:bg-[#DDE9FF] disabled:opacity-50 text-xs font-medium text-[#1D46B3] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                {isAmbientPicking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Shuffle className="w-3.5 h-3.5" />
+                )}
+                <span>换一张</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => onSelectVinyl(ambientVinyl)}
+              className="flex items-start gap-3.5 min-w-0 flex-1 text-left cursor-pointer group"
+            >
+              <div
+                className={`relative w-16 h-16 sm:w-[76px] sm:h-[76px] shrink-0 mt-0.5 transition-all duration-300 ${
+                  isAmbientSpinning ? "mr-4" : ""
+                }`}
+              >
+                <div
+                  aria-hidden="true"
+                  className={`absolute top-1/2 -translate-y-1/2 right-0 w-14 h-14 sm:w-16 sm:h-16 transition-all duration-300 pointer-events-none ${
+                    isAmbientSpinning
+                      ? "opacity-100 translate-x-5"
+                      : "opacity-0 translate-x-0 group-hover:opacity-100 group-hover:translate-x-2"
+                  }`}
+                >
+                  <div className={`w-full h-full ${isAmbientSpinning ? "animate-vinyl-spin" : ""}`}>
+                    <VinylDiscGraphic
+                      preset={getDiscColorPreset(ambientVinyl.discColor)}
+                      size={64}
+                      className="w-full h-full drop-shadow-xs"
                     />
                   </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#2557D6]">
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                    <span>此刻点碟</span>
-                  </div>
-                  <h2 className="font-display text-base md:text-lg font-bold text-[#111318] group-hover:text-[#2557D6] truncate mt-0.5 transition-colors">
-                    {ambientVinyl.title}
-                  </h2>
-                  <p className="text-xs text-[#5B6270] truncate mt-0.5 tabular-nums">
-                    {[
-                      ambientVinyl.artist,
-                      ambientVinyl.genre,
-                      ambientVinyl.year,
-                      `已听 ${ambientVinyl.playCount || 0} 次`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                  <p className="text-xs text-[#374151] mt-1.5 line-clamp-1">
-                    {isAmbientPicking ? "正在为你挑选下一张唱片..." : ambientBlurb}
-                  </p>
+                <div
+                  className={`relative z-10 w-full h-full rounded-xl overflow-hidden border border-[#E2E5EA] bg-[#EBEDF0] gl-sleeve-frame transition-transform duration-300 ${
+                    isAmbientSpinning ? "-translate-x-1" : ""
+                  }`}
+                >
+                  <CoverImage
+                    src={ambientVinyl.coverImage}
+                    alt={ambientVinyl.title}
+                    title={ambientVinyl.title}
+                    compact
+                    className="w-full h-full object-cover"
+                  />
                 </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#2557D6]">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>此刻点碟</span>
+                </div>
+                <h2 className="font-display text-base md:text-lg font-bold text-[#111318] group-hover:text-[#2557D6] truncate mt-0.5 transition-colors">
+                  {ambientVinyl.title}
+                </h2>
+                <p className="text-xs text-[#5B6270] truncate mt-0.5 tabular-nums">
+                  {[
+                    ambientVinyl.artist,
+                    ambientVinyl.genre,
+                    ambientVinyl.year,
+                    `已听 ${ambientVinyl.playCount || 0} 次`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+                <p className="text-xs text-[#374151] mt-2 leading-relaxed whitespace-pre-line">
+                  {isAmbientPicking ? "正在为你挑选下一张唱片..." : ambientPick?.blurb}
+                </p>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0 pt-1">
+              <button
+                type="button"
+                disabled={isAmbientPicking}
+                onClick={() => void runAmbientPick()}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                {isAmbientPicking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2557D6]" />
+                ) : (
+                  <Shuffle className="w-3.5 h-3.5 text-[#2557D6]" />
+                )}
+                <span>换一张</span>
               </button>
 
-              <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
+              {onSpinVinyl && (
                 <button
                   type="button"
-                  disabled={isAmbientPicking}
-                  onClick={() => void runAmbientPick()}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-[#F6F7F8] hover:bg-[#EBEDF0] disabled:opacity-50 text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  onClick={() => {
+                    setIsAmbientSpinning(true);
+                    setAmbientBurstKey((k) => k + 1);
+                    onSpinVinyl(ambientVinyl);
+                    setTimeout(() => setIsAmbientSpinning(false), 2450);
+                  }}
+                  className="relative z-20 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
-                  {isAmbientPicking ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2557D6]" />
+                  {isAmbientSpinning && <SpinBurst burstKey={ambientBurstKey} />}
+                  {isAmbientSpinning ? (
+                    <Disc3 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Shuffle className="w-3.5 h-3.5 text-[#2557D6]" />
+                    <Play className="w-3.5 h-3.5 fill-current" />
                   )}
-                  <span>换一张</span>
+                  <span>{isAmbientSpinning ? "放碟中" : "聆听 +1"}</span>
                 </button>
+              )}
 
-                {onSpinVinyl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAmbientSpinning(true);
-                      onSpinVinyl(ambientVinyl);
-                      setTimeout(() => setIsAmbientSpinning(false), 2450);
-                    }}
-                    className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    {isAmbientSpinning ? (
-                      <Disc3 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    )}
-                    <span>{isAmbientSpinning ? "放碟中" : "聆听 +1"}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => onSelectVinyl(ambientVinyl)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#111318] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
-                >
-                  <span>详情</span>
-                  <ChevronRight className="w-3.5 h-3.5 text-[#8D95A5]" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => onSelectVinyl(ambientVinyl)}
+                className="ml-auto sm:ml-0 min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#F6F7F8] text-xs font-medium text-[#111318] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <span>详情</span>
+                <ChevronRight className="w-3.5 h-3.5 text-[#8D95A5]" />
+              </button>
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
 
       {/* 4-Column Tabular KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 md:gap-4">
@@ -616,8 +702,49 @@ export function StatsView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Top Played Records + Disc Color Stats */}
+        {/* Left Column: Recent Logs (Top 5) above Top Played Records (Top 5) + Disc Color Stats */}
         <div className="lg:col-span-7 min-w-0 space-y-6">
+          <div className="bg-white border border-[#E2E5EA] rounded-2xl p-4 sm:p-5 overflow-hidden">
+            <h2 className="font-display text-base font-semibold text-[#111318] mb-3 flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-[#5B6270] shrink-0" />
+              <span>近期放碟动态</span>
+            </h2>
+            {recentLogs.length === 0 ? (
+              <p className="text-xs text-[#5B6270]">暂无具体时间记录，点击「聆听 +1」即可生成。</p>
+            ) : (
+              <ul className="divide-y divide-[#E2E5EA]">
+                {recentLogs.map(({ log, vinyl }) => (
+                  <li
+                    key={log.id}
+                    className="py-2.5 flex items-start justify-between gap-3 min-w-0"
+                  >
+                    <div className="min-w-0 flex-1 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => onSelectVinyl(vinyl)}
+                        title={vinyl.title}
+                        className="w-full max-w-full text-sm font-medium text-[#111318] hover:text-[#2557D6] truncate block text-left cursor-pointer"
+                      >
+                        {vinyl.title}
+                      </button>
+                      {log.note && (
+                        <p className="text-xs text-[#5B6270] mt-0.5 line-clamp-1 break-words">
+                          {log.note}
+                        </p>
+                      )}
+                    </div>
+                    <span className="font-mono text-xs tabular-nums text-[#8D95A5] shrink-0 pt-0.5">
+                      {new Date(log.playedAt).toLocaleDateString("zh-CN", {
+                        month: "2-digit",
+                        day: "2-digit",
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
           <div className="bg-white border border-[#E2E5EA] rounded-2xl overflow-hidden">
             <div className="px-4 sm:px-5 py-4 border-b border-[#E2E5EA]">
               <h2 className="font-display text-base font-semibold text-[#111318]">
@@ -994,47 +1121,6 @@ export function StatsView({
               })}
             </div>
           </div>
-
-          <div className="bg-white border border-[#E2E5EA] rounded-2xl p-4 sm:p-5 overflow-hidden">
-            <h2 className="font-display text-base font-semibold text-[#111318] mb-3 flex items-center gap-1.5">
-              <Clock className="w-4 h-4 text-[#5B6270] shrink-0" />
-              <span>近期放碟动态</span>
-            </h2>
-            {recentLogs.length === 0 ? (
-              <p className="text-xs text-[#5B6270]">暂无具体时间记录，点击「聆听 +1」即可生成。</p>
-            ) : (
-              <ul className="divide-y divide-[#E2E5EA]">
-                {recentLogs.map(({ log, vinyl }) => (
-                  <li
-                    key={log.id}
-                    className="py-2.5 flex items-start justify-between gap-3 min-w-0"
-                  >
-                    <div className="min-w-0 flex-1 overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => onSelectVinyl(vinyl)}
-                        title={vinyl.title}
-                        className="w-full max-w-full text-sm font-medium text-[#111318] hover:text-[#2557D6] truncate block text-left cursor-pointer"
-                      >
-                        {vinyl.title}
-                      </button>
-                      {log.note && (
-                        <p className="text-xs text-[#5B6270] mt-0.5 line-clamp-1 break-words">
-                          {log.note}
-                        </p>
-                      )}
-                    </div>
-                    <span className="font-mono text-xs tabular-nums text-[#8D95A5] shrink-0 pt-0.5">
-                      {new Date(log.playedAt).toLocaleDateString("zh-CN", {
-                        month: "2-digit",
-                        day: "2-digit",
-                      })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
         </div>
       </div>
 
@@ -1226,6 +1312,7 @@ export function StatsView({
         onClose={() => setIsPosterModalOpen(false)}
         mode="grid3x3"
         vinyls={vinyls}
+        initialGridSize={posterGridSize}
       />
     </section>
   );

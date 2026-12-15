@@ -7,17 +7,24 @@ import {
   BookmarkCheck,
   Camera,
   Check,
+  ChevronLeft,
   ChevronRight,
+  Columns2,
+  Columns3,
   Copy,
   Download,
+  Grid2x2,
   ImagePlus,
   Layers,
+  LayoutList,
   Link2,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Share2,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
@@ -40,6 +47,7 @@ import type {
   WishlistItem,
 } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
+import { PosterExportModal } from "./PosterExportModal";
 
 export interface SeriesTarget {
   seriesName: string;
@@ -74,11 +82,51 @@ interface SeriesCatalogViewProps {
     isCompilation?: boolean;
     seriesName?: string;
   }) => void;
+  hideTopHeading?: boolean;
 }
 
 type TableFilter = "all" | "owned" | "missing";
 type SeriesSortBy = "title" | "addedAt" | "playCount";
 type SeriesSortOrder = "asc" | "desc";
+type SeriesDirectoryLayout = "single" | "grid2" | "grid3" | "grid4" | "list";
+type SeriesDirectorySortMode = "owned_desc" | "spins_desc" | "name_asc" | "updated_desc";
+type SeriesDirectoryPageSizeOption = 20 | 50 | 100 | 0;
+
+const SERIES_LAYOUT_STORAGE_KEY = "groovelog_series_layout_v2";
+const SERIES_PAGE_SIZE_STORAGE_KEY = "groovelog_series_page_size_v2";
+
+function readInitialSeriesLayout(): SeriesDirectoryLayout {
+  try {
+    const saved = localStorage.getItem(SERIES_LAYOUT_STORAGE_KEY);
+    if (
+      saved === "single" ||
+      saved === "grid2" ||
+      saved === "grid3" ||
+      saved === "grid4" ||
+      saved === "list"
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return "list";
+}
+
+function readInitialSeriesPageSize(): SeriesDirectoryPageSizeOption {
+  try {
+    const raw = localStorage.getItem(SERIES_PAGE_SIZE_STORAGE_KEY);
+    if (raw !== null) {
+      const saved = Number(raw);
+      if (saved === 20 || saved === 50 || saved === 100 || saved === 0) {
+        return saved;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 100;
+}
 
 export function isCompilationVinyl(v: VinylRecord): boolean {
   return Boolean(v.isCompilation || v.seriesName?.trim() || isVariousArtists(v.artist));
@@ -261,6 +309,7 @@ export function SeriesCatalogView({
   onSelectVinyl,
   onAddToWishlist,
   onOpenCaptureForAlbum,
+  hideTopHeading = false,
 }: SeriesCatalogViewProps) {
   const [searchInput, setSearchInput] = useState("");
   const [lookupInput, setLookupInput] = useState("");
@@ -269,6 +318,16 @@ export function SeriesCatalogView({
   const [tableFilter, setTableFilter] = useState<TableFilter>("all");
   const [sortBy, setSortBy] = useState<SeriesSortBy>("title");
   const [sortOrder, setSortOrder] = useState<SeriesSortOrder>("asc");
+  const [directoryLayout, setDirectoryLayout] = useState<SeriesDirectoryLayout>(
+    readInitialSeriesLayout
+  );
+  const [directoryPageSize, setDirectoryPageSize] = useState<SeriesDirectoryPageSizeOption>(
+    readInitialSeriesPageSize
+  );
+  const [directoryCurrentPage, setDirectoryCurrentPage] = useState(1);
+  const [directorySortMode, setDirectorySortMode] =
+    useState<SeriesDirectorySortMode>("owned_desc");
+  const [isPosterModalOpen, setIsPosterModalOpen] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{
     done: number;
     total: number;
@@ -301,6 +360,23 @@ export function SeriesCatalogView({
 
   const coverUploadRef = useRef<HTMLInputElement>(null);
   const seriesEditCoverUploadRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SERIES_LAYOUT_STORAGE_KEY, directoryLayout);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [directoryLayout]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SERIES_PAGE_SIZE_STORAGE_KEY, String(directoryPageSize));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [directoryPageSize]);
 
   const compilationVinyls = useMemo(
     () => vinyls.filter((v) => isCompilationVinyl(v)),
@@ -346,6 +422,7 @@ export function SeriesCatalogView({
       cached?: SeriesProfile;
       reconciledOwnedCount: number;
       reconciledTotalCount: number;
+      updatedAt: number;
     }
 
     const map = new Map<string, DirectoryEntry>();
@@ -358,6 +435,10 @@ export function SeriesCatalogView({
         .slice(0, 3);
       const totalSpins = reconciled.seriesVinyls.reduce(
         (acc, v) => acc + (v.playCount || 0),
+        0
+      );
+      const latestVinylTs = reconciled.seriesVinyls.reduce(
+        (acc, v) => Math.max(acc, v.createdAt || 0),
         0
       );
       const resolvedTotal =
@@ -375,6 +456,7 @@ export function SeriesCatalogView({
         cached: s,
         reconciledOwnedCount: reconciled.ownedCount,
         reconciledTotalCount: resolvedTotal,
+        updatedAt: Math.max(s.updatedAt || 0, latestVinylTs),
       });
     }
 
@@ -401,6 +483,7 @@ export function SeriesCatalogView({
       if (existing) {
         existing.ownedVinyls.push(v);
         existing.totalSpins += v.playCount || 0;
+        existing.updatedAt = Math.max(existing.updatedAt, v.createdAt || 0);
         if (v.coverImage && existing.covers.length < 3) {
           existing.covers.push(v.coverImage);
         }
@@ -436,6 +519,7 @@ export function SeriesCatalogView({
               : matchedCached
               ? matchedCached.volumes.length
               : 0,
+          updatedAt: Math.max(v.createdAt || 0, matchedCached?.updatedAt || 0),
         });
       }
     }
@@ -451,20 +535,79 @@ export function SeriesCatalogView({
 
   const filteredDirectory = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
-    if (!q) return seriesDirectory;
-    return seriesDirectory.filter(
-      (item) =>
-        item.seriesName.toLowerCase().includes(q) ||
-        (item.sampleAlbumTitle || "").toLowerCase().includes(q) ||
-        (item.cached?.curatorOrLabel || "").toLowerCase().includes(q) ||
-        (item.cached?.eraAndStyle || "").toLowerCase().includes(q)
-    );
-  }, [seriesDirectory, searchInput]);
+    const filtered = !q
+      ? seriesDirectory
+      : seriesDirectory.filter(
+          (item) =>
+            item.seriesName.toLowerCase().includes(q) ||
+            (item.sampleAlbumTitle || "").toLowerCase().includes(q) ||
+            (item.cached?.curatorOrLabel || "").toLowerCase().includes(q) ||
+            (item.cached?.eraAndStyle || "").toLowerCase().includes(q)
+        );
+
+    return [...filtered].sort((a, b) => {
+      if (directorySortMode === "spins_desc") {
+        return b.totalSpins - a.totalSpins || b.reconciledOwnedCount - a.reconciledOwnedCount;
+      }
+      if (directorySortMode === "name_asc") {
+        return a.seriesName.localeCompare(b.seriesName, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      }
+      if (directorySortMode === "updated_desc") {
+        return b.updatedAt - a.updatedAt || b.reconciledOwnedCount - a.reconciledOwnedCount;
+      }
+      return b.reconciledOwnedCount - a.reconciledOwnedCount || b.totalSpins - a.totalSpins;
+    });
+  }, [seriesDirectory, searchInput, directorySortMode]);
 
   const uncachedDirectory = useMemo(
     () => seriesDirectory.filter((entry) => !isSeriesProfileValid(entry.cached)),
     [seriesDirectory]
   );
+
+  useEffect(() => {
+    setDirectoryCurrentPage(1);
+  }, [searchInput, directorySortMode, directoryPageSize]);
+
+  const totalDirectoryPages = useMemo(() => {
+    if (directoryPageSize === 0 || filteredDirectory.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredDirectory.length / directoryPageSize));
+  }, [filteredDirectory.length, directoryPageSize]);
+
+  const safeDirectoryPage = Math.min(directoryCurrentPage, totalDirectoryPages);
+
+  useEffect(() => {
+    if (directoryCurrentPage > totalDirectoryPages) {
+      setDirectoryCurrentPage(totalDirectoryPages);
+    }
+  }, [directoryCurrentPage, totalDirectoryPages]);
+
+  const pagedDirectory = useMemo(() => {
+    if (directoryPageSize === 0) return filteredDirectory;
+    const start = (safeDirectoryPage - 1) * directoryPageSize;
+    return filteredDirectory.slice(start, start + directoryPageSize);
+  }, [filteredDirectory, directoryPageSize, safeDirectoryPage]);
+
+  const dirRangeStart =
+    filteredDirectory.length === 0
+      ? 0
+      : directoryPageSize === 0
+        ? 1
+        : (safeDirectoryPage - 1) * directoryPageSize + 1;
+  const dirRangeEnd =
+    filteredDirectory.length === 0
+      ? 0
+      : directoryPageSize === 0
+        ? filteredDirectory.length
+        : Math.min(safeDirectoryPage * directoryPageSize, filteredDirectory.length);
+
+  function handleDirectoryPageChange(nextPage: number) {
+    const clamped = Math.max(1, Math.min(totalDirectoryPages, nextPage));
+    setDirectoryCurrentPage(clamped);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   const rawCachedSeries = useMemo(
     () => findCachedSeries(selectedSeriesTarget),
@@ -2152,7 +2295,7 @@ export function SeriesCatalogView({
 
   // Mode A: Series Directory
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <input
         ref={coverUploadRef}
         type="file"
@@ -2161,15 +2304,21 @@ export function SeriesCatalogView({
         className="hidden"
       />
 
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#E2E5EA]">
-        <div>
-          <h2 className="font-display text-xl md:text-2xl font-bold text-[#111318] tracking-tight">
-            合辑系列与全卷收集表（Various Artists）
-          </h2>
-          <p className="mt-1 text-sm text-[#5B6270]">
-            针对无固定单一作者的系列合辑黑胶，优先通过封面识别所属系列并生成全套收集表格
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-[#E2E5EA]">
+        {!hideTopHeading ? (
+          <div>
+            <h2 className="font-display text-xl md:text-2xl font-bold text-[#111318] tracking-tight">
+              合辑系列与全卷收集表（Various Artists）
+            </h2>
+            <p className="mt-1 text-sm text-[#5B6270]">
+              针对无固定单一作者的系列合辑黑胶，优先通过封面识别所属系列并生成全套收集表格
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs text-[#5B6270] hidden lg:block">
+            上传合辑封面识别系列，或输入系列名新建收集表
           </p>
-        </div>
+        )}
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
           <button
@@ -2186,56 +2335,149 @@ export function SeriesCatalogView({
               type="text"
               value={lookupInput}
               onChange={(e) => setLookupInput(e.target.value)}
-              placeholder="输入合辑系列名生成表格..."
-              className="flex-1 sm:w-56 min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+              placeholder="输入合辑系列名新建系列表..."
+              className="flex-1 sm:w-60 min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
             />
             <button
               type="submit"
               className="min-h-[44px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium whitespace-nowrap cursor-pointer"
             >
-              生成表格
+              新建
             </button>
           </form>
         </div>
       </div>
 
       {seriesDirectory.length > 0 && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-[#5B6270] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="在已收录合辑系列中筛选..."
-              className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
-            />
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchInputRef.current?.blur();
+              }}
+              className="flex items-center gap-2 flex-1 max-w-lg"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-[#5B6270] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="在已收录合辑系列中筛选..."
+                  className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                />
+              </div>
+              <button
+                type="submit"
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-sm font-medium text-[#111318] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                搜索
+              </button>
+            </form>
+
+            {uncachedDirectory.length > 0 && (
+              <button
+                type="button"
+                disabled={Boolean(batchProgress)}
+                onClick={() => void handleBatchCacheAll()}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-60 text-sm font-medium text-[#111318] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                {batchProgress ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#2557D6]" />
+                    <span className="tabular-nums">
+                      正在生成系列表格 ({batchProgress.done}/{batchProgress.total})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4 text-[#2557D6]" />
+                    <span className="tabular-nums">
+                      一键离线生成全部系列表（{uncachedDirectory.length} 个）
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          {uncachedDirectory.length > 0 && (
-            <button
-              type="button"
-              disabled={Boolean(batchProgress)}
-              onClick={() => void handleBatchCacheAll()}
-              className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-60 text-sm font-medium text-[#111318] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+          {/* Layout Switcher (单列/双列/三列/四列/列表) + Page Size + Sort + Poster */}
+          <div className="flex items-center justify-between gap-2.5 flex-wrap">
+            <div
+              role="group"
+              aria-label="系列列表视图切换"
+              className="flex items-center gap-0.5 sm:gap-1 p-1 bg-[#EBEDF0] rounded-lg overflow-x-auto max-w-full"
             >
-              {batchProgress ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#2557D6]" />
-                  <span className="tabular-nums">
-                    正在生成系列表格 ({batchProgress.done}/{batchProgress.total})
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4 text-[#2557D6]" />
-                  <span className="tabular-nums">
-                    一键离线生成全部系列表（{uncachedDirectory.length} 个）
-                  </span>
-                </>
-              )}
-            </button>
-          )}
+              {(
+                [
+                  { id: "single", label: "单列", icon: Square },
+                  { id: "grid2", label: "双列", icon: Columns2 },
+                  { id: "grid3", label: "三列", icon: Columns3 },
+                  { id: "grid4", label: "四列", icon: Grid2x2 },
+                  { id: "list", label: "列表", icon: LayoutList },
+                ] as const
+              ).map((mode) => {
+                const Icon = mode.icon;
+                const active = directoryLayout === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDirectoryLayout(mode.id)}
+                    aria-pressed={active}
+                    className={`min-h-[36px] px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? "bg-white text-[#111318] shadow-xs"
+                        : "text-[#5B6270] hover:text-[#111318]"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+              <select
+                aria-label="每页显示数量"
+                value={directoryPageSize}
+                onChange={(e) =>
+                  setDirectoryPageSize(Number(e.target.value) as SeriesDirectoryPageSizeOption)
+                }
+                className="min-h-[42px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs sm:text-sm text-[#111318] focus:outline-none focus:border-[#2557D6] cursor-pointer"
+              >
+                <option value={20}>20 张/页</option>
+                <option value={50}>50 张/页</option>
+                <option value={100}>100 张/页</option>
+                <option value={0}>全部显示</option>
+              </select>
+
+              <select
+                aria-label="系列排序方式"
+                value={directorySortMode}
+                onChange={(e) => setDirectorySortMode(e.target.value as SeriesDirectorySortMode)}
+                className="min-h-[42px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs sm:text-sm text-[#111318] focus:outline-none focus:border-[#2557D6] cursor-pointer"
+              >
+                <option value="owned_desc">收录最多</option>
+                <option value="spins_desc">聆听最多</option>
+                <option value="name_asc">名称升序</option>
+                <option value="updated_desc">最近更新</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setIsPosterModalOpen(true)}
+                title="生成黑胶晒碟海报"
+                className="ml-auto min-h-[42px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#2557D6] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#2557D6] shrink-0" />
+                <span>海报</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2246,145 +2488,434 @@ export function SeriesCatalogView({
             还没有 Various Artists 合辑系列记录
           </p>
           <p className="text-sm text-[#5B6270] mt-1 max-w-md mx-auto">
-            点击上方「传封面识系列」上传任意合辑黑胶封面，或在输入系列名（如 Pacific Breeze、Late Night Tales）后即可生成全套收录表
+            点击上方「传封面识系列」上传任意合辑黑胶封面，或输入系列名（如 Pacific Breeze、Late Night Tales）后点击「新建」
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredDirectory.map((entry) => {
-            const hasCache = isSeriesProfileValid(entry.cached);
-            const totalVols = hasCache ? entry.reconciledTotalCount : 0;
-            const ownedNum = hasCache ? entry.reconciledOwnedCount : entry.ownedVinyls.length;
-            const isConfirming = confirmDeleteDirKey === entry.key;
-            const ownedIds = entry.ownedVinyls.map((v) => v.id);
+        <>
+          {directoryLayout === "list" ? (
+            <div className="bg-white border border-[#E2E5EA] rounded-2xl divide-y divide-[#E2E5EA] overflow-hidden">
+              {pagedDirectory.map((entry) => {
+                const hasCache = isSeriesProfileValid(entry.cached);
+                const totalVols = hasCache ? entry.reconciledTotalCount : 0;
+                const ownedNum = hasCache ? entry.reconciledOwnedCount : entry.ownedVinyls.length;
+                const isConfirming = confirmDeleteDirKey === entry.key;
+                const ownedIds = entry.ownedVinyls.map((v) => v.id);
 
-            return (
-              <div
-                key={entry.key}
-                className="bg-white border border-[#E2E5EA] hover:border-[#2557D6] rounded-2xl p-4 flex flex-col justify-between gap-3 transition-colors group"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectSeriesTarget({
-                        seriesName:
-                          entry.cached?.seriesName || entry.ownedVinyls[0]?.seriesName || "",
-                        albumTitle: entry.sampleAlbumTitle || entry.seriesName,
-                        coverImage: entry.cached?.coverImage || entry.covers[0],
-                        vinylId: entry.sampleVinylId,
-                      })
-                    }
-                    className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
-                      <CoverImage
-                        src={entry.cached?.coverImage || entry.covers[0]}
-                        alt={entry.seriesName}
-                        title={entry.seriesName}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="font-display text-base font-semibold text-[#111318] group-hover:text-[#2557D6] truncate">
-                        {entry.seriesName}
-                      </h3>
-                      <p className="text-xs text-[#5B6270] mt-1 tabular-nums truncate">
-                        已收 {ownedNum} 张 · 累计听 {entry.totalSpins} 次
-                        {totalVols > 0 ? ` · 全系列 ${totalVols} 卷` : ""}
-                      </p>
-                      <p className="text-xs mt-0.5 truncate">
-                        <span className={hasCache ? "text-[#15803D]" : "text-[#2557D6]"}>
-                          {hasCache ? "已本地缓存表格" : "点击通过封面识别系列表"}
-                        </span>
-                        {entry.cached?.curatorOrLabel && (
-                          <span className="text-[#8D95A5]">
-                            {" · "}
-                            {entry.cached.curatorOrLabel}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex items-center shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmDeleteDirKey((prev) =>
-                          prev === entry.key ? null : entry.key
-                        )
-                      }
-                      aria-label={`删除系列 ${entry.seriesName}`}
-                      title="删除系列档案"
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onSelectSeriesTarget({
-                          seriesName:
-                            entry.cached?.seriesName ||
-                            entry.ownedVinyls[0]?.seriesName ||
-                            "",
-                          albumTitle: entry.sampleAlbumTitle || entry.seriesName,
-                          coverImage: entry.cached?.coverImage || entry.covers[0],
-                          vinylId: entry.sampleVinylId,
-                        })
-                      }
-                      aria-label={`查看 ${entry.seriesName}`}
-                      className="min-w-[32px] min-h-[40px] flex items-center justify-center text-[#8D95A5] group-hover:text-[#2557D6] cursor-pointer"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                  </div>
-                </div>
-
-                {isConfirming && (
-                  <div className="pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-xs text-[#991B1B] font-medium">
-                      移出系列档案？
-                    </span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
+                return (
+                  <div key={entry.key} className="px-4 py-3 hover:bg-[#F6F7F8] transition-colors">
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteDirKey(null)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E2E5EA] bg-white text-xs text-[#111318] cursor-pointer"
+                        onClick={() =>
+                          onSelectSeriesTarget({
+                            seriesName:
+                              entry.cached?.seriesName || entry.ownedVinyls[0]?.seriesName || "",
+                            albumTitle: entry.sampleAlbumTitle || entry.seriesName,
+                            coverImage: entry.cached?.coverImage || entry.covers[0],
+                            vinylId: entry.sampleVinylId,
+                          })
+                        }
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
                       >
-                        取消
+                        <div className="w-11 h-11 rounded-lg overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
+                          <CoverImage
+                            src={entry.cached?.coverImage || entry.covers[0]}
+                            alt={entry.seriesName}
+                            title={entry.seriesName}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h3 className="font-display text-sm font-semibold text-[#111318] group-hover:text-[#2557D6] truncate">
+                              {entry.seriesName}
+                            </h3>
+                            <span
+                              className={`text-[11px] shrink-0 ${
+                                hasCache ? "text-[#15803D]" : "text-[#2557D6]"
+                              }`}
+                            >
+                              {hasCache ? "已缓存" : "待识图"}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#5B6270] mt-0.5 tabular-nums truncate">
+                            已收 {ownedNum} 张 · 累计听 {entry.totalSpins} 次
+                            {totalVols > 0 ? ` · 全系列 ${totalVols} 卷` : ""}
+                            {entry.cached?.curatorOrLabel ? ` · ${entry.cached.curatorOrLabel}` : ""}
+                          </p>
+                        </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDeleteDirKey(null);
-                          void onDeleteSeries(entry.key, entry.seriesName, ownedIds, false);
-                        }}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
-                      >
-                        {ownedIds.length > 0 ? "仅移出档案" : "删除"}
-                      </button>
-                      {ownedIds.length > 0 && (
+
+                      <div className="flex items-center shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            setConfirmDeleteDirKey(null);
-                            void onDeleteSeries(entry.key, entry.seriesName, ownedIds, true);
-                          }}
-                          className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-xs font-medium cursor-pointer"
+                          onClick={() =>
+                            setConfirmDeleteDirKey((prev) =>
+                              prev === entry.key ? null : entry.key
+                            )
+                          }
+                          aria-label={`删除系列 ${entry.seriesName}`}
+                          title="删除系列档案"
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
                         >
-                          并删 {ownedIds.length} 张唱片
+                          <Trash2 className="w-4 h-4" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSelectSeriesTarget({
+                              seriesName:
+                                entry.cached?.seriesName ||
+                                entry.ownedVinyls[0]?.seriesName ||
+                                "",
+                              albumTitle: entry.sampleAlbumTitle || entry.seriesName,
+                              coverImage: entry.cached?.coverImage || entry.covers[0],
+                              vinylId: entry.sampleVinylId,
+                            })
+                          }
+                          aria-label={`查看 ${entry.seriesName}`}
+                          className="min-w-[32px] min-h-[38px] flex items-center justify-center text-[#8D95A5] hover:text-[#2557D6] cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isConfirming && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs text-[#991B1B] font-medium">移出系列档案？</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDirKey(null)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E2E5EA] bg-white text-xs text-[#111318] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteDirKey(null);
+                              void onDeleteSeries(entry.key, entry.seriesName, ownedIds, false);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
+                          >
+                            {ownedIds.length > 0 ? "仅移出档案" : "删除"}
+                          </button>
+                          {ownedIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteDirKey(null);
+                                void onDeleteSeries(entry.key, entry.seriesName, ownedIds, true);
+                              }}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-xs font-medium cursor-pointer"
+                            >
+                              并删 {ownedIds.length} 张唱片
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              className={`mt-2 grid ${
+                directoryLayout === "single"
+                  ? "grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+                  : directoryLayout === "grid2"
+                    ? "grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5"
+                    : directoryLayout === "grid3"
+                      ? "grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-4"
+                      : "grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 sm:gap-3"
+              }`}
+            >
+              {pagedDirectory.map((entry) => {
+                const hasCache = isSeriesProfileValid(entry.cached);
+                const totalVols = hasCache ? entry.reconciledTotalCount : 0;
+                const ownedNum = hasCache ? entry.reconciledOwnedCount : entry.ownedVinyls.length;
+                const isConfirming = confirmDeleteDirKey === entry.key;
+                const ownedIds = entry.ownedVinyls.map((v) => v.id);
+                const isSingle = directoryLayout === "single";
+                const isGrid2 = directoryLayout === "grid2";
+                const isGrid3 = directoryLayout === "grid3";
+                const isGrid4 = directoryLayout === "grid4";
+
+                const openTarget = () =>
+                  onSelectSeriesTarget({
+                    seriesName:
+                      entry.cached?.seriesName || entry.ownedVinyls[0]?.seriesName || "",
+                    albumTitle: entry.sampleAlbumTitle || entry.seriesName,
+                    coverImage: entry.cached?.coverImage || entry.covers[0],
+                    vinylId: entry.sampleVinylId,
+                  });
+
+                return (
+                  <article
+                    key={entry.key}
+                    className={`bg-white border border-[#E2E5EA] hover:border-[#2557D6] flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5 group ${
+                      isSingle
+                        ? "rounded-2xl"
+                        : isGrid2
+                          ? "rounded-xl sm:rounded-2xl"
+                          : isGrid3
+                            ? "rounded-xl"
+                            : "rounded-lg sm:rounded-xl"
+                    }`}
+                  >
+                    <div>
+                      <button
+                        type="button"
+                        onClick={openTarget}
+                        className={`relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer shrink-0 ${
+                          isSingle
+                            ? "rounded-t-2xl"
+                            : isGrid2
+                              ? "rounded-t-xl sm:rounded-t-2xl"
+                              : isGrid3
+                                ? "rounded-t-xl"
+                                : "rounded-t-lg sm:rounded-t-xl"
+                        }`}
+                      >
+                        <CoverImage
+                          src={entry.cached?.coverImage || entry.covers[0]}
+                          alt={entry.seriesName}
+                          title={entry.seriesName}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+
+                      <div
+                        className={
+                          isSingle
+                            ? "p-4"
+                            : isGrid2
+                              ? "p-2.5 sm:p-3.5"
+                              : isGrid3
+                                ? "p-2 sm:p-3"
+                                : "p-1.5 sm:p-2"
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={openTarget}
+                          className="text-left w-full cursor-pointer"
+                        >
+                          <h3
+                            className={`font-display font-semibold text-[#111318] group-hover:text-[#2557D6] truncate transition-colors ${
+                              isSingle
+                                ? "text-base"
+                                : isGrid2
+                                  ? "text-sm sm:text-base"
+                                  : isGrid3
+                                    ? "text-xs sm:text-sm"
+                                    : "text-[11px] sm:text-xs"
+                            }`}
+                          >
+                            {entry.seriesName}
+                          </h3>
+                        </button>
+
+                        {isGrid4 ? (
+                          <p className="mt-0.5 text-[10px] sm:text-[11px] text-[#5B6270] truncate tabular-nums">
+                            {ownedNum}张 · {entry.totalSpins}次
+                          </p>
+                        ) : isGrid3 ? (
+                          <p className="mt-0.5 text-[11px] text-[#5B6270] truncate tabular-nums">
+                            已收 {ownedNum} 张 · {entry.totalSpins} 次
+                          </p>
+                        ) : (
+                          <>
+                            <p className="mt-1 text-xs text-[#5B6270] truncate tabular-nums">
+                              已收 {ownedNum} 张 · 累计听 {entry.totalSpins} 次
+                              {totalVols > 0 ? ` · 全系列 ${totalVols} 卷` : ""}
+                            </p>
+                            <p className="mt-0.5 text-[11px] sm:text-xs truncate">
+                              <span
+                                className={hasCache ? "text-[#15803D]" : "text-[#2557D6]"}
+                              >
+                                {hasCache ? "已本地缓存表格" : "点击通过封面识别系列表"}
+                              </span>
+                              {entry.cached?.curatorOrLabel && (
+                                <span className="text-[#8D95A5]">
+                                  {" · "}
+                                  {entry.cached.curatorOrLabel}
+                                </span>
+                              )}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={
+                        isSingle
+                          ? "px-4 pb-4"
+                          : isGrid2
+                            ? "px-2.5 pb-2.5 sm:px-3.5 sm:pb-3.5"
+                            : isGrid3
+                              ? "px-2 pb-2 sm:px-3 sm:pb-3"
+                              : "px-1.5 pb-1.5 sm:px-2 sm:pb-2"
+                      }
+                    >
+                      {isConfirming ? (
+                        <div className="pt-2 border-t border-[#E2E5EA] flex flex-wrap items-center justify-between gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDirKey(null)}
+                            className="min-h-[28px] px-1.5 py-0.5 rounded border border-[#E2E5EA] bg-white text-[10px] sm:text-[11px] text-[#111318] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteDirKey(null);
+                              void onDeleteSeries(entry.key, entry.seriesName, ownedIds, false);
+                            }}
+                            className="min-h-[28px] px-1.5 py-0.5 rounded bg-[#DC2626] text-white text-[10px] sm:text-[11px] font-medium cursor-pointer"
+                          >
+                            {ownedIds.length > 0 ? "移出" : "删除"}
+                          </button>
+                          {ownedIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteDirKey(null);
+                                void onDeleteSeries(entry.key, entry.seriesName, ownedIds, true);
+                              }}
+                              className="min-h-[28px] px-1.5 py-0.5 rounded bg-[#991B1B] text-white text-[10px] sm:text-[11px] font-medium cursor-pointer"
+                            >
+                              并删
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          className={`border-t border-[#E2E5EA] flex items-center justify-between gap-1 ${
+                            isSingle
+                              ? "pt-3"
+                              : isGrid2
+                                ? "pt-2"
+                                : isGrid3
+                                  ? "pt-1.5"
+                                  : "pt-1"
+                          }`}
+                        >
+                          <span
+                            className={`truncate tabular-nums ${
+                              hasCache ? "text-[#15803D]" : "text-[#2557D6]"
+                            } ${isGrid4 ? "text-[10px]" : "text-[11px]"}`}
+                          >
+                            {isGrid4 || isGrid3
+                              ? hasCache
+                                ? "已缓存"
+                                : "待识图"
+                              : totalVols > 0
+                                ? `进度 ${ownedNum}/${totalVols}`
+                                : `已收 ${ownedNum} 张`}
+                          </span>
+
+                          <div className="flex items-center shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteDirKey((prev) =>
+                                  prev === entry.key ? null : entry.key
+                                )
+                              }
+                              aria-label={`删除系列 ${entry.seriesName}`}
+                              title="删除系列档案"
+                              className={`flex items-center justify-center rounded-md text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer ${
+                                isGrid4
+                                  ? "w-5 h-5"
+                                  : isGrid3
+                                    ? "w-6 h-6"
+                                    : "w-8 h-8"
+                              }`}
+                            >
+                              <Trash2
+                                className={
+                                  isGrid4
+                                    ? "w-3 h-3"
+                                    : isGrid3
+                                      ? "w-3.5 h-3.5"
+                                      : "w-4 h-4"
+                                }
+                              />
+                            </button>
+                            {!isGrid4 && (
+                              <button
+                                type="button"
+                                onClick={openTarget}
+                                aria-label={`查看 ${entry.seriesName}`}
+                                className={`flex items-center justify-center text-[#8D95A5] group-hover:text-[#2557D6] cursor-pointer ${
+                                  isGrid3 ? "w-5 h-6" : "w-7 h-8"
+                                }`}
+                              >
+                                <ChevronRight className={isGrid3 ? "w-3.5 h-3.5" : "w-4 h-4"} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
-                )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pagination Footer */}
+          <div className="mt-6 pt-4 border-t border-[#E2E5EA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#5B6270] tabular-nums">
+              {directoryPageSize === 0
+                ? `当前展示全部 ${filteredDirectory.length} 个系列`
+                : `第 ${safeDirectoryPage} / ${totalDirectoryPages} 页 · 显示第 ${dirRangeStart}–${dirRangeEnd} 个（共 ${filteredDirectory.length} 个）`}
+            </p>
+
+            {directoryPageSize !== 0 && totalDirectoryPages > 1 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={safeDirectoryPage <= 1}
+                  onClick={() => handleDirectoryPageChange(safeDirectoryPage - 1)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-40 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer disabled:cursor-default"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>上一页</span>
+                </button>
+
+                <span className="px-2.5 text-xs font-mono tabular-nums text-[#111318]">
+                  {safeDirectoryPage} / {totalDirectoryPages}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={safeDirectoryPage >= totalDirectoryPages}
+                  onClick={() => handleDirectoryPageChange(safeDirectoryPage + 1)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-40 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer disabled:cursor-default"
+                >
+                  <span>下一页</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
-            );
-          })}
-        </div>
+            )}
+          </div>
+        </>
       )}
+
+      <PosterExportModal
+        isOpen={isPosterModalOpen}
+        onClose={() => setIsPosterModalOpen(false)}
+        mode="grid3x3"
+        vinyls={vinyls}
+      />
     </div>
   );
 }

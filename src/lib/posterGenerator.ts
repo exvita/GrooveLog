@@ -1,7 +1,7 @@
 import { getDiscColorPreset } from "./discColors";
 import type { VinylRecord } from "../types/vinyl";
 
-export type PosterTheme = "editorial" | "obsidian";
+export type PosterTheme = "editorial" | "obsidian" | "christmas" | "cny";
 
 interface PosterColors {
   bg: string;
@@ -11,6 +11,7 @@ interface PosterColors {
   muted: string;
   subtle: string;
   accent: string;
+  gold: string;
   placeholderBg: string;
 }
 
@@ -24,7 +25,34 @@ function getPosterColors(theme: PosterTheme): PosterColors {
       muted: "#B4BDD0",
       subtle: "#7F8A9F",
       accent: "#6B96FF",
+      gold: "#6B96FF",
       placeholderBg: "#212634",
+    };
+  }
+  if (theme === "christmas") {
+    return {
+      bg: "#091712",
+      cardBg: "#11251E",
+      border: "#2D5244",
+      ink: "#F4F8F6",
+      muted: "#C4D8CE",
+      subtle: "#92B1A2",
+      accent: "#F06B6B",
+      gold: "#F3C669",
+      placeholderBg: "#19332A",
+    };
+  }
+  if (theme === "cny") {
+    return {
+      bg: "#1C0A0D",
+      cardBg: "#291014",
+      border: "#68332D",
+      ink: "#FDF5EC",
+      muted: "#E4C5B3",
+      subtle: "#C39986",
+      accent: "#F46A50",
+      gold: "#EAB34D",
+      placeholderBg: "#37161B",
     };
   }
   return {
@@ -35,8 +63,128 @@ function getPosterColors(theme: PosterTheme): PosterColors {
     muted: "#575E6C",
     subtle: "#8B919E",
     accent: "#2557D6",
+    gold: "#2557D6",
     placeholderBg: "#EAE8E1",
   };
+}
+
+function drawCanvasSnowflake(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  color: string,
+  alpha: number
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.5, r * 0.14);
+  ctx.lineCap = "round";
+  for (let k = 0; k < 6; k++) {
+    ctx.save();
+    ctx.rotate((k * Math.PI) / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -r);
+    ctx.moveTo(0, -r * 0.62);
+    ctx.lineTo(-r * 0.24, -r * 0.82);
+    ctx.moveTo(0, -r * 0.62);
+    ctx.lineTo(r * 0.24, -r * 0.82);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawFestivePosterBackdrop(
+  ctx: CanvasRenderingContext2D,
+  theme: PosterTheme,
+  width: number,
+  height: number,
+  colors: PosterColors
+) {
+  if (theme !== "christmas" && theme !== "cny") return;
+
+  ctx.save();
+  const topGlow = ctx.createRadialGradient(width * 0.5, 0, 20, width * 0.5, 0, width * 0.75);
+  if (theme === "christmas") {
+    topGlow.addColorStop(0, "rgba(243, 198, 105, 0.16)");
+    topGlow.addColorStop(0.55, "rgba(34, 197, 94, 0.08)");
+    topGlow.addColorStop(1, "transparent");
+  } else {
+    topGlow.addColorStop(0, "rgba(244, 106, 80, 0.22)");
+    topGlow.addColorStop(0.55, "rgba(234, 179, 77, 0.1)");
+    topGlow.addColorStop(1, "transparent");
+  }
+  ctx.fillStyle = topGlow;
+  ctx.fillRect(0, 0, width, height);
+
+  if (theme === "christmas") {
+    drawCanvasSnowflake(ctx, width - 92, 84, 24, "#BAE6FD", 0.35);
+    drawCanvasSnowflake(ctx, width - 148, 56, 13, "#F3C669", 0.45);
+    drawCanvasSnowflake(ctx, 88, height - 110, 16, "#E2EFFA", 0.22);
+    drawCanvasSnowflake(ctx, width - 82, height - 125, 18, "#BAE6FD", 0.25);
+
+    ctx.strokeStyle = "rgba(243, 198, 105, 0.32)";
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, 24, 24, width - 48, height - 48, 24);
+    ctx.stroke();
+  } else {
+    // Imperial gold inner hairline + traditional corner fret accents
+    ctx.strokeStyle = "rgba(234, 179, 77, 0.45)";
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, 24, 24, width - 48, height - 48, 20);
+    ctx.stroke();
+
+    const inset = 38;
+    const arm = 28;
+    ctx.strokeStyle = colors.gold;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(inset, inset + arm);
+    ctx.lineTo(inset, inset);
+    ctx.lineTo(inset + arm, inset);
+    // Top-right
+    ctx.moveTo(width - inset - arm, inset);
+    ctx.lineTo(width - inset, inset);
+    ctx.lineTo(width - inset, inset + arm);
+    // Bottom-left
+    ctx.moveTo(inset, height - inset - arm);
+    ctx.lineTo(inset, height - inset);
+    ctx.lineTo(inset + arm, height - inset);
+    // Bottom-right
+    ctx.moveTo(width - inset - arm, height - inset);
+    ctx.lineTo(width - inset, height - inset);
+    ctx.lineTo(width - inset, height - inset - arm);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawCnySealStamp(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  label = "丙午"
+) {
+  ctx.save();
+  drawRoundedRect(ctx, x, y, size, size, 8);
+  ctx.fillStyle = "#C6281E";
+  ctx.fill();
+  ctx.strokeStyle = "#EAB34D";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.fillStyle = "#FFF7ED";
+  ctx.font = `700 ${Math.round(size * 0.42)}px "Noto Serif SC", "Songti SC", serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + size / 2, y + size / 2 + 1);
+  ctx.restore();
 }
 
 export interface PosterOutput {
@@ -290,6 +438,8 @@ function drawVinylDiscOnCanvas(
   ctx.restore();
 }
 
+export type PosterGridSize = "2x2" | "3x3" | "4x4";
+
 export async function generateGrid3x3Poster(
   selectedVinyls: VinylRecord[],
   options: {
@@ -298,21 +448,32 @@ export async function generateGrid3x3Poster(
     totalSpins: number;
     theme: PosterTheme;
     showCaptions: boolean;
+    gridSize?: PosterGridSize;
   }
 ): Promise<PosterOutput> {
-  const items = selectedVinyls.slice(0, 9);
+  const gridSize: PosterGridSize = options.gridSize || "3x3";
+  const cols = gridSize === "2x2" ? 2 : gridSize === "4x4" ? 4 : 3;
+  const totalCells = cols * cols;
+  const defaultTitle =
+    gridSize === "2x2"
+      ? "我的黑胶四宫格"
+      : gridSize === "4x4"
+        ? "我的黑胶十六宫格"
+        : "我的黑胶九宫格";
+
+  const items = selectedVinyls.slice(0, totalCells);
   const colors = getPosterColors(options.theme);
   const showCaptions = options.showCaptions;
 
   const width = 1200;
   const paddingX = 72;
-  const gap = 28;
-  const cellSize = Math.floor((width - paddingX * 2 - gap * 2) / 3);
-  const captionHeight = showCaptions ? 62 : 0;
+  const gap = cols === 2 ? 34 : cols === 4 ? 22 : 28;
+  const cellSize = Math.floor((width - paddingX * 2 - gap * (cols - 1)) / cols);
+  const captionHeight = showCaptions ? (cols === 2 ? 68 : cols === 4 ? 52 : 62) : 0;
   const rowStep = cellSize + captionHeight + gap;
   const headerHeight = 196;
   const footerHeight = 112;
-  const height = headerHeight + rowStep * 3 - gap + footerHeight;
+  const height = headerHeight + rowStep * cols - gap + footerHeight;
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -322,21 +483,32 @@ export async function generateGrid3x3Poster(
 
   ctx.fillStyle = colors.bg;
   ctx.fillRect(0, 0, width, height);
+  drawFestivePosterBackdrop(ctx, options.theme, width, height, colors);
 
   // Header
-  ctx.fillStyle = colors.accent;
+  ctx.fillStyle = options.theme === "christmas" || options.theme === "cny" ? colors.gold : colors.accent;
   ctx.font = '700 20px "JetBrains Mono", monospace';
   ctx.textAlign = "left";
-  ctx.fillText("GROOVELOG · VINYL ARCHIVE", paddingX, 74);
+  const headerTag =
+    options.theme === "christmas"
+      ? "GROOVELOG · WINTER VINYL EDITION"
+      : options.theme === "cny"
+        ? "GROOVELOG · 丙午听春限定"
+        : "GROOVELOG · VINYL ARCHIVE";
+  ctx.fillText(headerTag, paddingX, 74);
+
+  if (options.theme === "cny") {
+    drawCnySealStamp(ctx, width - paddingX - 52, 48, 52, "丙午");
+  }
 
   ctx.fillStyle = colors.ink;
   ctx.font = '700 46px "Plus Jakarta Sans", "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
   drawTruncatedText(
     ctx,
-    (options.title || "我的黑胶九宫格").trim() || "我的黑胶九宫格",
+    (options.title || defaultTitle).trim() || defaultTitle,
     paddingX,
     132,
-    width - paddingX * 2
+    width - paddingX * 2 - (options.theme === "cny" ? 68 : 0)
   );
 
   ctx.strokeStyle = colors.border;
@@ -347,10 +519,15 @@ export async function generateGrid3x3Poster(
   ctx.stroke();
 
   const loadedImages = await Promise.all(items.map((v) => loadSafeImage(v.coverImage)));
+  const titleFontSize = cols === 2 ? 26 : cols === 4 ? 18 : 22;
+  const artistFontSize = cols === 2 ? 20 : cols === 4 ? 15 : 18;
+  const titleOffsetY = cols === 2 ? 32 : cols === 4 ? 26 : 30;
+  const artistOffsetY = cols === 2 ? 60 : cols === 4 ? 47 : 54;
+  const cellRadius = cols === 4 ? 10 : 14;
 
-  for (let i = 0; i < 9; i++) {
-    const row = Math.floor(i / 3);
-    const col = i % 3;
+  for (let i = 0; i < totalCells; i++) {
+    const row = Math.floor(i / cols);
+    const col = i % cols;
     const x = paddingX + col * (cellSize + gap);
     const y = headerHeight + row * rowStep;
     const vinyl = items[i];
@@ -362,23 +539,29 @@ export async function generateGrid3x3Poster(
         x,
         y,
         cellSize,
-        14,
+        cellRadius,
         vinyl.title,
         colors
       );
       if (showCaptions) {
         ctx.fillStyle = colors.ink;
-        ctx.font = '600 22px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+        ctx.font = `600 ${titleFontSize}px "PingFang SC", "Noto Sans SC", system-ui, sans-serif`;
         ctx.textAlign = "left";
-        drawTruncatedText(ctx, vinyl.title, x + 2, y + cellSize + 30, cellSize - 4);
+        drawTruncatedText(ctx, vinyl.title, x + 2, y + cellSize + titleOffsetY, cellSize - 4);
 
         ctx.fillStyle = colors.muted;
-        ctx.font = '400 18px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
-        drawTruncatedText(ctx, vinyl.artist || "未知艺人", x + 2, y + cellSize + 54, cellSize - 4);
+        ctx.font = `400 ${artistFontSize}px "PingFang SC", "Noto Sans SC", system-ui, sans-serif`;
+        drawTruncatedText(
+          ctx,
+          vinyl.artist || "未知艺人",
+          x + 2,
+          y + cellSize + artistOffsetY,
+          cellSize - 4
+        );
       }
     } else {
       ctx.save();
-      drawRoundedRect(ctx, x, y, cellSize, cellSize, 14);
+      drawRoundedRect(ctx, x, y, cellSize, cellSize, cellRadius);
       ctx.fillStyle = colors.placeholderBg;
       ctx.fill();
       ctx.strokeStyle = colors.border;
@@ -437,28 +620,49 @@ export async function generateSingleVinylPoster(
 
   ctx.fillStyle = colors.bg;
   ctx.fillRect(0, 0, width, height);
+  drawFestivePosterBackdrop(ctx, options.theme, width, height, colors);
 
   // Outer Editorial Frame Card
   ctx.save();
   drawRoundedRect(ctx, 40, 40, width - 80, height - 80, 32);
   ctx.fillStyle = colors.cardBg;
   ctx.fill();
-  ctx.strokeStyle = colors.border;
+  ctx.strokeStyle =
+    options.theme === "cny"
+      ? "rgba(234, 179, 77, 0.55)"
+      : options.theme === "christmas"
+        ? "rgba(243, 198, 105, 0.38)"
+        : colors.border;
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.restore();
 
   // Top Header
-  ctx.fillStyle = colors.accent;
+  ctx.fillStyle =
+    options.theme === "christmas" || options.theme === "cny" ? colors.gold : colors.accent;
   ctx.font = '700 20px "JetBrains Mono", monospace';
   ctx.textAlign = "left";
-  ctx.fillText("GROOVELOG · SINGLE ARCHIVE", paddingX, 114);
+  const singleTag =
+    options.theme === "christmas"
+      ? "GROOVELOG · WINTER VINYL"
+      : options.theme === "cny"
+        ? "GROOVELOG · 丙午听春"
+        : "GROOVELOG · SINGLE ARCHIVE";
+  ctx.fillText(singleTag, paddingX, 114);
 
   const discPreset = getDiscColorPreset(vinyl.discColor);
-  ctx.textAlign = "right";
-  ctx.fillStyle = colors.subtle;
-  ctx.font = '500 20px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
-  ctx.fillText(`盘面：${discPreset.shortLabel}`, width - paddingX, 114);
+  if (options.theme === "cny") {
+    drawCnySealStamp(ctx, width - paddingX - 42, 86, 42, "丙午");
+    ctx.textAlign = "right";
+    ctx.fillStyle = colors.subtle;
+    ctx.font = '500 20px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+    ctx.fillText(`盘面：${discPreset.shortLabel}`, width - paddingX - 54, 114);
+  } else {
+    ctx.textAlign = "right";
+    ctx.fillStyle = colors.subtle;
+    ctx.font = '500 20px "PingFang SC", "Noto Sans SC", system-ui, sans-serif';
+    ctx.fillText(`盘面：${discPreset.shortLabel}`, width - paddingX, 114);
+  }
 
   // Album Sleeve + Peeking Color-Matched Vinyl Disc
   const coverSize = 620;

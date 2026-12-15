@@ -1,6 +1,7 @@
 import { BarChart3, Camera, Disc3, Edit3, ImagePlus, Settings, Sparkles, Users } from "lucide-react";
 import { useRef } from "react";
 import type { ChangeEvent } from "react";
+import { useThemeRuntime } from "../lib/themeContext";
 import type { NavTab } from "../types/vinyl";
 
 interface TopBarAndNavProps {
@@ -26,6 +27,7 @@ export function TopBarAndNav({
 }: TopBarAndNavProps) {
   const directCameraInputRef = useRef<HTMLInputElement>(null);
   const directAlbumInputRef = useRef<HTMLInputElement>(null);
+  const { preset, effectsEnabled } = useThemeRuntime();
 
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -33,6 +35,47 @@ export function TopBarAndNav({
     if (file) {
       onDirectImageFile(file);
     }
+  }
+
+  function renderBrandBadge() {
+    if (preset === "cny") {
+      return (
+        <span
+          aria-label="丙午马年"
+          title="丙午马年 · 天马听歌时"
+          className="gl-cny-seal ml-1.5 px-1.5 py-0.5 rounded-[4px] text-[10px] font-bold leading-none tracking-wider shrink-0"
+        >
+          丙午
+        </span>
+      );
+    }
+    if (preset === "christmas") {
+      return (
+        <span
+          aria-hidden="true"
+          title="Winter Vinyl · 冬夜暖炉"
+          className="ml-1.5 text-[11px] font-medium text-[#2557D6] tracking-wide shrink-0"
+        >
+          ❄
+        </span>
+      );
+    }
+    return null;
+  }
+
+  function renderHeaderTrim() {
+    if (preset === "christmas") {
+      return (
+        <div
+          aria-hidden="true"
+          className={`gl-christmas-lights ${effectsEnabled ? "gl-christmas-lights-twinkle" : ""}`}
+        />
+      );
+    }
+    if (preset === "cny") {
+      return <div aria-hidden="true" className="gl-cny-trim" />;
+    }
+    return null;
   }
 
   return (
@@ -62,9 +105,10 @@ export function TopBarAndNav({
           <button
             type="button"
             onClick={() => onSelectTab("shelf")}
-            className="font-display text-lg font-bold tracking-tight text-[#111318] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#2557D6]"
+            className="font-display text-lg font-bold tracking-tight text-[#111318] whitespace-nowrap shrink-0 cursor-pointer flex items-center focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#2557D6]"
           >
-            GrooveLog
+            <span>GrooveLog</span>
+            {renderBrandBadge()}
           </button>
 
           <nav aria-label="主导航" className="flex items-center gap-6">
@@ -122,38 +166,43 @@ export function TopBarAndNav({
             </button>
           </div>
         </div>
+        {renderHeaderTrim()}
       </header>
 
       {/* Mobile Compact Top Header (52px) */}
-      <header className="md:hidden sticky top-0 z-30 h-[52px] bg-[#F6F7F8]/92 backdrop-blur-md border-b border-[#E2E5EA] px-4 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => onSelectTab("shelf")}
-          className="font-display text-base font-bold tracking-tight text-[#111318] whitespace-nowrap shrink-0 min-h-[44px] flex items-center"
-        >
-          GrooveLog
-        </button>
-
-        <div className="flex items-center gap-2 shrink-0">
+      <header className="md:hidden sticky top-0 z-30 bg-[#F6F7F8]/92 backdrop-blur-md border-b border-[#E2E5EA]">
+        <div className="h-[52px] px-4 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => directAlbumInputRef.current?.click()}
-            aria-label="从相册或文件选择封面"
-            className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white active:bg-[#EBEDF0] text-[#111318] text-xs font-medium whitespace-nowrap shrink-0"
+            onClick={() => onSelectTab("shelf")}
+            className="font-display text-base font-bold tracking-tight text-[#111318] whitespace-nowrap shrink-0 min-h-[44px] flex items-center"
           >
-            <ImagePlus className="w-3.5 h-3.5 text-[#5B6270] shrink-0" />
-            <span>相册</span>
+            <span>GrooveLog</span>
+            {renderBrandBadge()}
           </button>
 
-          <button
-            type="button"
-            onClick={() => directCameraInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] active:bg-[#1D46B3] text-white text-xs font-medium whitespace-nowrap shrink-0 transition-transform active:scale-[0.98]"
-          >
-            <Camera className="w-3.5 h-3.5 shrink-0" />
-            <span>拍照加碟</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => directAlbumInputRef.current?.click()}
+              aria-label="从相册或文件选择封面"
+              className="inline-flex items-center gap-1 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white active:bg-[#EBEDF0] text-[#111318] text-xs font-medium whitespace-nowrap shrink-0"
+            >
+              <ImagePlus className="w-3.5 h-3.5 text-[#5B6270] shrink-0" />
+              <span>相册</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => directCameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2557D6] active:bg-[#1D46B3] text-white text-xs font-medium whitespace-nowrap shrink-0 transition-transform active:scale-[0.98]"
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span>拍照加碟</span>
+            </button>
+          </div>
         </div>
+        {renderHeaderTrim()}
       </header>
 
       {/* Mobile Fixed Bottom Tab Bar (5 tabs: Shelf / Artists / Stats / Discover / Settings) */}

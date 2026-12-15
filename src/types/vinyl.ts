@@ -186,4 +186,17 @@ export interface GrooveLogBackup {
     installedAt: number;
     baselineSpins: number;
   };
+  apiConfig?: {
+    apiBaseUrl: string;
+    endpoints: Array<{
+      id: string;
+      name: string;
+      presetId?: string;
+      protocol: "gemini" | "openai_compatible" | "anthropic";
+      baseUrl: string;
+      model: string;
+      apiKey: string;
+      enabled: boolean;
+    }>;
+  };
 }

@@ -25,6 +25,7 @@ import {
 import {
   applyThemeToDocument,
   clearThemeMedia,
+  getCurrentChineseZodiacInfo,
   getDefaultThemeSettings,
   getThemeMedia,
   loadThemeSettings,
@@ -32,6 +33,7 @@ import {
   saveThemeSettings,
 } from "./lib/theme";
 import type { ThemeSettings } from "./lib/theme";
+import { ThemeRuntimeContext } from "./lib/themeContext";
 import {
   addListeningLog,
   clearAllDatabaseStores,
@@ -102,6 +104,10 @@ export default function App() {
     useState<SeriesTarget | null>(null);
   const [recommendationBundle, setRecommendationBundle] =
     useState<CachedRecommendationBundle | null>(null);
+  const [ambientPick, setAmbientPick] = useState<{
+    vinylId: string;
+    blurb: string;
+  } | null>(null);
 
   const [isCaptureOpen, setIsCaptureOpen] = useState(false);
   const [pendingCaptureFile, setPendingCaptureFile] = useState<File | null>(null);
@@ -722,6 +728,7 @@ export default function App() {
     setHiddenKeys({ artists: [], series: [] });
     setWishlist([]);
     setRecommendationBundle(null);
+    setAmbientPick(null);
     setSelectedVinylId(null);
     setSelectedArtistName(null);
     setSelectedSeriesTarget(null);
@@ -835,7 +842,18 @@ export default function App() {
     setThemeSettings(getDefaultThemeSettings());
   }
 
+  const zodiacInfo = getCurrentChineseZodiacInfo();
+
   return (
+    <ThemeRuntimeContext.Provider
+      value={{
+        preset: themeSettings.preset,
+        effectType: resolvedPalette.effect,
+        effectsEnabled: themeSettings.effectsEnabled,
+        isDark: resolvedPalette.isDark,
+        zodiacLabel: zodiacInfo.label,
+      }}
+    >
     <div className="gl-app-shell min-h-dvh w-full overflow-x-clip bg-[#F6F7F8] text-[#111318] flex flex-col relative">
       {customBgUrl && themeSettings.hasCustomBgImage && (
         <div aria-hidden="true" className="fixed inset-0 pointer-events-none z-0">
@@ -932,6 +950,8 @@ export default function App() {
                 vinyls={vinyls}
                 logs={logs}
                 wishlist={wishlist}
+                ambientPick={ambientPick}
+                onAmbientPickChange={setAmbientPick}
                 onSelectVinyl={(v) => setSelectedVinylId(v.id)}
                 onSpinVinyl={(v) => void handleSpinVinyl(v)}
                 onUpdateGenres={handleBatchUpdateGenres}
@@ -1002,7 +1022,11 @@ export default function App() {
       <BackupModal
         isOpen={isBackupOpen}
         onClose={() => setIsBackupOpen(false)}
-        onReloadAll={loadAllStores}
+        onReloadAll={async () => {
+          await loadAllStores();
+          setHasCustomApi(hasCustomApiConfig());
+          setApiSummaryLabel(getActiveApiSummaryLabel());
+        }}
         onClearAll={handleClearAllData}
       />
 
@@ -1027,5 +1051,6 @@ export default function App() {
       )}
       </div>
     </div>
+    </ThemeRuntimeContext.Provider>
   );
 }

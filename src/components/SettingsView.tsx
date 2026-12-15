@@ -239,8 +239,8 @@ ${sampleJsonText}`;
     subtitle: string;
   }> = [
     { id: "minimal", title: "极简唱片馆", subtitle: "点击恢复默认极简 · 无粒子特效" },
-    { id: "christmas", title: "圣诞冬夜", subtitle: "松绿浆果 · 6 瓣晶莹雪花" },
-    { id: "cny", title: zodiacInfo.label, subtitle: "朱红鎏金 · 飞舞飞马" },
+    { id: "christmas", title: "圣诞冬夜", subtitle: "松绿浆果 · 灯串灯火、晶莹雪花与呼吸光斑" },
+    { id: "cny", title: zodiacInfo.label, subtitle: "宣纸朱砂 / 黑金漆器 · 丙午印章与飞马星尘" },
     {
       id: "custom",
       title: themeSettings.customTokens?.name || "自定义导入风格",

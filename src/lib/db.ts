@@ -7,6 +7,7 @@ import type {
   VinylRecord,
   WishlistItem,
 } from "../types/vinyl";
+import { getCustomApiConfig, saveCustomApiConfig } from "./apiClient";
 import { loadStylusConfig, saveStylusConfig } from "./careLedger";
 
 const DB_NAME = "groovelog_db";
@@ -421,7 +422,7 @@ export async function exportDatabaseBackup(): Promise<GrooveLogBackup> {
     getAllWishlist(),
   ]);
   return {
-    version: 2,
+    version: 3,
     exportedAt: Date.now(),
     vinyls,
     listeningLogs,
@@ -429,6 +430,7 @@ export async function exportDatabaseBackup(): Promise<GrooveLogBackup> {
     series,
     wishlist,
     stylusConfig: loadStylusConfig(),
+    apiConfig: getCustomApiConfig(),
   };
 }
 
@@ -444,6 +446,41 @@ export async function importDatabaseBackup(
   }
   if (backup.stylusConfig && typeof backup.stylusConfig === "object") {
     saveStylusConfig(backup.stylusConfig);
+  }
+  if (backup.apiConfig && typeof backup.apiConfig === "object") {
+    const incomingEndpoints = Array.isArray(backup.apiConfig.endpoints)
+      ? backup.apiConfig.endpoints
+      : [];
+    const incomingBaseUrl =
+      typeof backup.apiConfig.apiBaseUrl === "string"
+        ? backup.apiConfig.apiBaseUrl
+        : "";
+    if (mode === "replace") {
+      saveCustomApiConfig({
+        apiBaseUrl: incomingBaseUrl,
+        endpoints: incomingEndpoints,
+      });
+    } else {
+      const existing = getCustomApiConfig();
+      const mergedEndpoints = [...existing.endpoints];
+      const seenKeys = new Set(
+        existing.endpoints.map(
+          (e) => `${e.protocol}|${e.baseUrl}|${e.model}|${e.apiKey}`
+        )
+      );
+      for (const ep of incomingEndpoints) {
+        if (!ep || typeof ep !== "object") continue;
+        const sig = `${ep.protocol}|${ep.baseUrl || ""}|${ep.model || ""}|${ep.apiKey || ""}`;
+        if (!seenKeys.has(sig)) {
+          seenKeys.add(sig);
+          mergedEndpoints.push(ep);
+        }
+      }
+      saveCustomApiConfig({
+        apiBaseUrl: existing.apiBaseUrl || incomingBaseUrl,
+        endpoints: mergedEndpoints,
+      });
+    }
   }
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {

@@ -38,6 +38,7 @@ import { CoverImage } from "./CoverImage";
 import { PosterExportModal } from "./PosterExportModal";
 import { isCompilationVinyl } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
+import { SpinBurst } from "./SpinBurst";
 import { StarRating } from "./StarRating";
 import { CoverWithHalfVinyl, DiscColorSelectorGrid } from "./VinylDiscPreview";
 
@@ -697,12 +698,13 @@ export function VinylDetailDrawer({
                   <button
                     type="button"
                     onClick={handleLogSpin}
-                    className={`min-h-[44px] px-4 py-2 rounded-lg text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
+                    className={`relative z-20 min-h-[44px] px-4 py-2 rounded-lg text-white text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer active:scale-[0.98] ${
                       isSpinning
                         ? "bg-[#1D46B3]"
                         : "bg-[#2557D6] hover:bg-[#1D46B3]"
                     }`}
                   >
+                    {isSpinning && <SpinBurst burstKey={spinAnimKey} />}
                     {isSpinning ? (
                       <Disc3 className="w-4 h-4 animate-spin" />
                     ) : (

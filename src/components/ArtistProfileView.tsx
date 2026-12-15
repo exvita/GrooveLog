@@ -7,16 +7,23 @@ import {
   BookmarkCheck,
   Camera,
   Check,
+  ChevronLeft,
   ChevronRight,
+  Columns2,
+  Columns3,
   Copy,
   Download,
+  Grid2x2,
   ImagePlus,
   Layers,
+  LayoutList,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Share2,
+  Square,
   Trash2,
   Users,
   X,
@@ -41,6 +48,7 @@ import type {
   WishlistItem,
 } from "../types/vinyl";
 import { CoverImage } from "./CoverImage";
+import { PosterExportModal } from "./PosterExportModal";
 import { isCompilationVinyl, SeriesCatalogView } from "./SeriesCatalogView";
 import type { SeriesTarget } from "./SeriesCatalogView";
 
@@ -184,6 +192,45 @@ interface ArtistProfileViewProps {
 type ChecklistFilter = "all" | "owned" | "missing";
 type ArtistSortBy = "title" | "addedAt" | "playCount";
 type ArtistSortOrder = "asc" | "desc";
+type DirectoryLayout = "single" | "grid2" | "grid3" | "grid4" | "list";
+type DirectorySortMode = "owned_desc" | "spins_desc" | "name_asc" | "updated_desc";
+type DirectoryPageSizeOption = 20 | 50 | 100 | 0;
+
+const ARTIST_LAYOUT_STORAGE_KEY = "groovelog_artist_layout_v2";
+const ARTIST_PAGE_SIZE_STORAGE_KEY = "groovelog_artist_page_size_v2";
+
+function readInitialArtistLayout(): DirectoryLayout {
+  try {
+    const saved = localStorage.getItem(ARTIST_LAYOUT_STORAGE_KEY);
+    if (
+      saved === "single" ||
+      saved === "grid2" ||
+      saved === "grid3" ||
+      saved === "grid4" ||
+      saved === "list"
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return "list";
+}
+
+function readInitialArtistPageSize(): DirectoryPageSizeOption {
+  try {
+    const raw = localStorage.getItem(ARTIST_PAGE_SIZE_STORAGE_KEY);
+    if (raw !== null) {
+      const saved = Number(raw);
+      if (saved === 20 || saved === 50 || saved === 100 || saved === 0) {
+        return saved;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 100;
+}
 
 export function ArtistProfileView({
   vinyls,
@@ -221,6 +268,17 @@ export function ArtistProfileView({
     total: number;
   } | null>(null);
   const [confirmDeleteArtistKey, setConfirmDeleteArtistKey] = useState<string | null>(null);
+  const [directoryLayout, setDirectoryLayout] = useState<DirectoryLayout>(
+    readInitialArtistLayout
+  );
+  const [directoryPageSize, setDirectoryPageSize] = useState<DirectoryPageSizeOption>(
+    readInitialArtistPageSize
+  );
+  const [directoryCurrentPage, setDirectoryCurrentPage] = useState(1);
+  const [directorySortMode, setDirectorySortMode] =
+    useState<DirectorySortMode>("owned_desc");
+  const [isPosterModalOpen, setIsPosterModalOpen] = useState(false);
+  const [pendingCoverImage, setPendingCoverImage] = useState<string | null>(null);
   const [confirmDeleteDetail, setConfirmDeleteDetail] = useState(false);
   const [confirmDeleteDiscId, setConfirmDeleteDiscId] = useState<string | null>(null);
   const [isAddingAlbum, setIsAddingAlbum] = useState(false);
@@ -247,6 +305,24 @@ export function ArtistProfileView({
   const [isProcessingCover, setIsProcessingCover] = useState(false);
 
   const artistCoverUploadRef = useRef<HTMLInputElement>(null);
+  const newArtistCoverUploadRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ARTIST_LAYOUT_STORAGE_KEY, directoryLayout);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [directoryLayout]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ARTIST_PAGE_SIZE_STORAGE_KEY, String(directoryPageSize));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [directoryPageSize]);
 
   useEffect(() => {
     setConfirmDeleteDetail(false);
@@ -294,6 +370,7 @@ export function ArtistProfileView({
         totalSpins: number;
         covers: string[];
         genres: Set<string>;
+        updatedAt: number;
       }
     >();
 
@@ -305,6 +382,7 @@ export function ArtistProfileView({
       if (existingEntry) {
         existingEntry.ownedCount += 1;
         existingEntry.totalSpins += v.playCount || 0;
+        existingEntry.updatedAt = Math.max(existingEntry.updatedAt, v.createdAt || 0);
         if (v.coverImage && existingEntry.covers.length < 3) {
           existingEntry.covers.push(v.coverImage);
         }
@@ -318,15 +396,18 @@ export function ArtistProfileView({
           totalSpins: v.playCount || 0,
           covers: v.coverImage ? [v.coverImage] : [],
           genres: new Set(v.genre ? [v.genre] : []),
+          updatedAt: v.createdAt || 0,
         });
       }
     }
 
     for (const a of cachedArtists) {
-      const hasEntry = Array.from(map.values()).some(
+      const existingEntry = Array.from(map.values()).find(
         (e) => e.artistKey === a.artistKey || isArtistMatch(e.name, a.name)
       );
-      if (!hasEntry) {
+      if (existingEntry) {
+        existingEntry.updatedAt = Math.max(existingEntry.updatedAt, a.updatedAt || 0);
+      } else {
         map.set(a.artistKey, {
           artistKey: a.artistKey,
           name: a.name,
@@ -334,6 +415,7 @@ export function ArtistProfileView({
           totalSpins: 0,
           covers: [],
           genres: new Set(a.primaryGenres || []),
+          updatedAt: a.updatedAt || 0,
         });
       }
     }
@@ -352,18 +434,77 @@ export function ArtistProfileView({
 
   const filteredDirectory = useMemo(() => {
     const q = searchInput.trim().toLowerCase();
-    if (!q) return artistDirectory;
-    return artistDirectory.filter(
-      (item) =>
-        item.name.toLowerCase().includes(q) ||
-        Array.from(item.genres).some((g) => g.toLowerCase().includes(q))
-    );
-  }, [artistDirectory, searchInput]);
+    const filtered = !q
+      ? artistDirectory
+      : artistDirectory.filter(
+          (item) =>
+            item.name.toLowerCase().includes(q) ||
+            Array.from(item.genres).some((g) => g.toLowerCase().includes(q))
+        );
+
+    return [...filtered].sort((a, b) => {
+      if (directorySortMode === "spins_desc") {
+        return b.totalSpins - a.totalSpins || b.ownedCount - a.ownedCount;
+      }
+      if (directorySortMode === "name_asc") {
+        return a.name.localeCompare(b.name, undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      }
+      if (directorySortMode === "updated_desc") {
+        return b.updatedAt - a.updatedAt || b.ownedCount - a.ownedCount;
+      }
+      return b.ownedCount - a.ownedCount || b.totalSpins - a.totalSpins;
+    });
+  }, [artistDirectory, searchInput, directorySortMode]);
 
   const uncachedArtists = useMemo(
     () => artistDirectory.filter((item) => !isProfileValid(findCachedArtist(item.name))),
     [artistDirectory, cachedArtists]
   );
+
+  useEffect(() => {
+    setDirectoryCurrentPage(1);
+  }, [searchInput, directorySortMode, directoryPageSize]);
+
+  const totalDirectoryPages = useMemo(() => {
+    if (directoryPageSize === 0 || filteredDirectory.length === 0) return 1;
+    return Math.max(1, Math.ceil(filteredDirectory.length / directoryPageSize));
+  }, [filteredDirectory.length, directoryPageSize]);
+
+  const safeDirectoryPage = Math.min(directoryCurrentPage, totalDirectoryPages);
+
+  useEffect(() => {
+    if (directoryCurrentPage > totalDirectoryPages) {
+      setDirectoryCurrentPage(totalDirectoryPages);
+    }
+  }, [directoryCurrentPage, totalDirectoryPages]);
+
+  const pagedDirectory = useMemo(() => {
+    if (directoryPageSize === 0) return filteredDirectory;
+    const start = (safeDirectoryPage - 1) * directoryPageSize;
+    return filteredDirectory.slice(start, start + directoryPageSize);
+  }, [filteredDirectory, directoryPageSize, safeDirectoryPage]);
+
+  const dirRangeStart =
+    filteredDirectory.length === 0
+      ? 0
+      : directoryPageSize === 0
+        ? 1
+        : (safeDirectoryPage - 1) * directoryPageSize + 1;
+  const dirRangeEnd =
+    filteredDirectory.length === 0
+      ? 0
+      : directoryPageSize === 0
+        ? filteredDirectory.length
+        : Math.min(safeDirectoryPage * directoryPageSize, filteredDirectory.length);
+
+  function handleDirectoryPageChange(nextPage: number) {
+    const clamped = Math.max(1, Math.min(totalDirectoryPages, nextPage));
+    setDirectoryCurrentPage(clamped);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   const activeArtistKey = selectedArtistName ? normalizeArtistKey(selectedArtistName) : null;
 
@@ -622,6 +763,96 @@ export function ArtistProfileView({
     const target = lookupInput.trim();
     setLookupInput("");
     onSelectArtistName(target);
+  }
+
+  async function recognizeArtistFromCover(coverDataUrl: string) {
+    setPendingCoverImage(coverDataUrl);
+    setIsLoading(true);
+    setFetchError(null);
+    try {
+      const res = await apiFetch("/api/artist/profile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ coverImage: coverDataUrl }),
+      });
+      const payload = await safeReadJsonResponse<any>(
+        res,
+        "封面识别艺人失败，请稍后重试。"
+      );
+      if (!res.ok) {
+        throw new Error(payload?.error || "封面识别艺人失败，请稍后重试。");
+      }
+
+      const resolvedName = String(payload.name || "").trim();
+      if (!resolvedName) {
+        throw new Error("未能从封面上识别出对应的艺人或乐队，请更换更清晰的封面图。");
+      }
+
+      const existing = findCachedArtist(resolvedName);
+      const key = existing?.artistKey || normalizeArtistKey(resolvedName);
+      let webpCover = existing?.coverImage;
+      if (!webpCover) {
+        try {
+          webpCover = await convertDataUrlToSquareWebp(coverDataUrl, 800, 0.84);
+        } catch {
+          webpCover = coverDataUrl;
+        }
+      }
+
+      const baseProfile: ArtistProfile = {
+        artistKey: key,
+        name: existing?.name || resolvedName,
+        birthDate:
+          payload.birthDate && payload.birthDate !== "..." ? payload.birthDate : "",
+        deathDate:
+          payload.deathDate && payload.deathDate !== "..." ? payload.deathDate : "",
+        origin: payload.origin && payload.origin !== "..." ? payload.origin : "",
+        primaryGenres: Array.isArray(payload.primaryGenres) ? payload.primaryGenres : [],
+        biography: Array.isArray(payload.biography) ? payload.biography : [],
+        milestones: Array.isArray(payload.milestones) ? payload.milestones : [],
+        discography: Array.isArray(payload.discography)
+          ? payload.discography.map((d: Omit<ArtistProfile["discography"][number], "id">) => ({
+              id: createId("disc"),
+              title: d.title,
+              year: d.year || "",
+              type: d.type || "录音室专辑",
+              description: d.description || "",
+              manualOwned: false,
+              excludedAutoMatch: false,
+            }))
+          : [],
+        customTotalAlbums: existing?.customTotalAlbums,
+        coverImage: webpCover,
+        updatedAt: Date.now(),
+      };
+
+      const profile = reconcileArtistWithVinyls(baseProfile, vinyls).profile;
+      if (!isProfileValid(profile)) {
+        throw new Error("生成的艺术家档案不完整，请点击重试。");
+      }
+
+      await onSaveArtistProfile(profile);
+      setPendingCoverImage(null);
+      onSelectArtistName(profile.name);
+    } catch (err) {
+      setFetchError(err instanceof Error ? err.message : "封面识别艺人失败，请重试。");
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  async function handleNewArtistCoverUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file);
+      await recognizeArtistFromCover(compressed.dataUrl);
+    } catch (err) {
+      setFetchError(
+        err instanceof Error ? err.message : "封面图片读取失败，请更换一张照片。"
+      );
+    }
   }
 
   // Enrich discography checklist with 1-to-1 reconciled local shelf matches, preserving shelf title edits
@@ -1986,29 +2217,116 @@ export function ArtistProfileView({
     );
   }
 
+  // Mode C: Recognizing artist directly from uploaded cover image
+  if (!selectedArtistName && pendingCoverImage) {
+    return (
+      <section className="max-w-7xl mx-auto px-4 md:px-6 py-5 md:py-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2E5EA]">
+          <button
+            type="button"
+            onClick={() => {
+              setPendingCoverImage(null);
+              setFetchError(null);
+            }}
+            className="min-h-[44px] px-3 -ml-3 rounded-lg text-sm font-medium text-[#5B6270] hover:text-[#111318] hover:bg-[#EBEDF0] inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>返回艺术家列表</span>
+          </button>
+        </div>
+
+        {fetchError ? (
+          <div className="py-12 bg-white border border-[#E2E5EA] rounded-2xl flex flex-col items-center text-center px-4 space-y-4">
+            <div className="w-32 h-32 rounded-xl overflow-hidden border border-[#E2E5EA]">
+              <img
+                src={pendingCoverImage}
+                alt="上传的黑胶封面"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="max-w-md space-y-1">
+              <p className="text-sm font-semibold text-[#991B1B]">{fetchError}</p>
+              <p className="text-xs text-[#5B6270]">
+                可重新尝试识图，或直接返回后输入艺人名称新建档案
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void recognizeArtistFromCover(pendingCoverImage)}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>重新识别封面</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCoverImage(null);
+                  setFetchError(null);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-xs font-medium text-[#111318] cursor-pointer"
+              >
+                返回列表
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="py-16 bg-white border border-[#E2E5EA] rounded-2xl flex flex-col items-center text-center px-4">
+            <div className="w-36 h-36 rounded-xl overflow-hidden border border-[#E2E5EA] mb-5">
+              <img
+                src={pendingCoverImage}
+                alt="上传的黑胶封面预览"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <Loader2 className="w-8 h-8 text-[#2557D6] animate-spin mb-3" />
+            <h2 className="font-display text-lg font-semibold text-[#111318]">
+              正在通过封面识别艺人并生成档案
+            </h2>
+            <p className="text-sm text-[#5B6270] mt-1">
+              正在识别专辑音乐人、生平历程与代表作清单，并比对你的本地曲库
+            </p>
+          </div>
+        )}
+      </section>
+    );
+  }
+
   // Mode S: Compilation Series Catalog & Cover-to-Table Checklist
   if (selectedSeriesTarget || (!selectedArtistName && subMode === "series")) {
     return (
       <section className="max-w-7xl mx-auto px-4 md:px-6 py-5 md:py-8">
         {!selectedSeriesTarget && (
-          <div className="mb-6 flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-xl w-fit">
-            <button
-              type="button"
-              onClick={() => setSubMode("artists")}
-              className="min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>个人 / 乐队档案（{artistDirectory.length}）</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubMode("series")}
-              className="min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium bg-white text-[#111318] shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Layers className="w-3.5 h-3.5 text-[#2557D6]" />
-              <span>合辑系列表格（{compilationCount + cachedSeries.length}）</span>
-            </button>
-          </div>
+          <>
+            <div className="pb-4 border-b border-[#E2E5EA]">
+              <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
+                艺人档案与合辑系列
+              </h1>
+              <p className="mt-1 text-sm text-[#5B6270]">
+                针对无固定单一作者的系列合辑黑胶，支持传封面识系列并生成全套收集对照表
+              </p>
+            </div>
+
+            <div className="mt-4 mb-5 grid grid-cols-2 gap-1 p-1 bg-[#EBEDF0] rounded-xl w-full">
+              <button
+                type="button"
+                onClick={() => setSubMode("artists")}
+                className="w-full min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>个人 / 乐队（{artistDirectory.length}）</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubMode("series")}
+                className="w-full min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-[#111318] shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0 text-[#2557D6]" />
+                <span>合辑系列（{compilationCount + cachedSeries.length}）</span>
+              </button>
+            </div>
+          </>
         )}
 
         <SeriesCatalogView
@@ -2025,6 +2343,7 @@ export function ArtistProfileView({
           onSelectVinyl={onSelectVinyl}
           onAddToWishlist={onAddToWishlist}
           onOpenCaptureForAlbum={onOpenCaptureForAlbum}
+          hideTopHeading={!selectedSeriesTarget}
         />
       </section>
     );
@@ -2033,89 +2352,221 @@ export function ArtistProfileView({
   // Mode A: Artist Index Directory
   return (
     <section className="max-w-7xl mx-auto px-4 md:px-6 py-5 md:py-8">
-      <div className="mb-6 flex items-center gap-1 p-1 bg-[#EBEDF0] rounded-xl w-fit">
+      <input
+        ref={newArtistCoverUploadRef}
+        type="file"
+        accept="image/*"
+        onChange={(e) => void handleNewArtistCoverUpload(e)}
+        className="hidden"
+      />
+
+      {/* Top Page Title (consistent across all tabs) */}
+      <div className="pb-4 border-b border-[#E2E5EA]">
+        <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
+          艺人档案与合辑系列
+        </h1>
+        <p className="mt-1 text-sm text-[#5B6270]">
+          查看音乐人生平经历、传封面识艺人建档，并与你的本地曲库自动比对全碟收录进度
+        </p>
+      </div>
+
+      {/* 50% / 50% Sub-mode Switcher directly below header */}
+      <div className="mt-4 grid grid-cols-2 gap-1 p-1 bg-[#EBEDF0] rounded-xl w-full">
         <button
           type="button"
           onClick={() => setSubMode("artists")}
-          className="min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium bg-white text-[#111318] shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+          className="w-full min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-[#111318] shadow-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
         >
-          <Users className="w-3.5 h-3.5 text-[#2557D6]" />
-          <span>个人 / 乐队档案（{artistDirectory.length}）</span>
+          <Users className="w-3.5 h-3.5 shrink-0 text-[#2557D6]" />
+          <span>个人 / 乐队（{artistDirectory.length}）</span>
         </button>
         <button
           type="button"
           onClick={() => setSubMode("series")}
-          className="min-h-[40px] px-4 py-1.5 rounded-lg text-xs font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center gap-1.5 cursor-pointer"
+          className="w-full min-h-[42px] px-3 py-1.5 rounded-lg text-xs font-medium text-[#5B6270] hover:text-[#111318] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
         >
-          <Layers className="w-3.5 h-3.5" />
-          <span>合辑系列表格（{compilationCount + cachedSeries.length}）</span>
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span>合辑系列（{compilationCount + cachedSeries.length}）</span>
         </button>
       </div>
 
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-[#E2E5EA]">
-        <div>
-          <h1 className="font-display text-2xl md:text-3xl font-bold text-[#111318] tracking-tight">
-            艺术家档案与集碟清单
-          </h1>
-          <p className="mt-1 text-sm text-[#5B6270]">
-            查看音乐人生平经历，并与你的本地曲库自动比对全碟收录进度
-          </p>
-        </div>
-
-        <form onSubmit={handleLookupSubmit} className="flex items-center gap-2 w-full md:w-auto">
-          <input
-            type="text"
-            value={lookupInput}
-            onChange={(e) => setLookupInput(e.target.value)}
-            placeholder="输入任意艺术家名称生成档案..."
-            className="flex-1 md:w-64 min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
-          />
+      {/* Creation Bar: Cover-to-Artist + Name Input + 新建 */}
+      <div className="mt-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pb-4 border-b border-[#E2E5EA]">
+        <p className="text-xs text-[#5B6270] hidden lg:block">
+          上传任意黑胶封面识别艺人，或直接输入艺术家名新建档案
+        </p>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto">
           <button
-            type="submit"
-            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium whitespace-nowrap cursor-pointer"
+            type="button"
+            disabled={isLoading}
+            onClick={() => newArtistCoverUploadRef.current?.click()}
+            className="min-h-[44px] px-4 py-2 rounded-lg border border-[#2557D6] bg-white hover:bg-[#F6F7F8] disabled:opacity-50 text-[#2557D6] text-sm font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            查阅
+            <ImagePlus className="w-4 h-4 shrink-0" />
+            <span>传封面识艺人</span>
           </button>
-        </form>
+
+          <form onSubmit={handleLookupSubmit} className="flex items-center gap-2 flex-1">
+            <input
+              type="text"
+              value={lookupInput}
+              onChange={(e) => setLookupInput(e.target.value)}
+              placeholder="输入任意艺术家名称新建档案..."
+              className="flex-1 sm:w-60 min-h-[44px] px-3.5 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+            />
+            <button
+              type="submit"
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#2557D6] hover:bg-[#1D46B3] text-white text-sm font-medium whitespace-nowrap cursor-pointer"
+            >
+              新建
+            </button>
+          </form>
+        </div>
       </div>
 
+      {fetchError && (
+        <div className="mt-4 p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs flex items-center justify-between gap-3">
+          <span>{fetchError}</span>
+          <button
+            type="button"
+            onClick={() => setFetchError(null)}
+            className="text-[#991B1B] hover:underline shrink-0 cursor-pointer"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
       {artistDirectory.length > 0 && (
-        <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-[#5B6270] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="在已归档艺人的列表中筛选..."
-              className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
-            />
+        <div className="mt-4 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                searchInputRef.current?.blur();
+              }}
+              className="flex items-center gap-2 flex-1 max-w-lg"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-[#5B6270] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="在已归档艺人的列表中筛选..."
+                  className="w-full min-h-[44px] pl-10 pr-4 py-2 rounded-lg border border-[#E2E5EA] bg-white text-sm text-[#111318] focus:outline-none focus:border-[#2557D6]"
+                />
+              </div>
+              <button
+                type="submit"
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] text-sm font-medium text-[#111318] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                搜索
+              </button>
+            </form>
+
+            {uncachedArtists.length > 0 && (
+              <button
+                type="button"
+                disabled={Boolean(batchCachingProgress)}
+                onClick={() => void handleBatchCacheAll()}
+                className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-60 text-sm font-medium text-[#111318] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                {batchCachingProgress ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-[#2557D6]" />
+                    <span className="tabular-nums">
+                      正在离线缓存 ({batchCachingProgress.done}/{batchCachingProgress.total})
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4 text-[#2557D6]" />
+                    <span className="tabular-nums">
+                      一键离线缓存全部档案（{uncachedArtists.length} 位）
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
 
-          {uncachedArtists.length > 0 && (
-            <button
-              type="button"
-              disabled={Boolean(batchCachingProgress)}
-              onClick={() => void handleBatchCacheAll()}
-              className="min-h-[44px] px-4 py-2 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-60 text-sm font-medium text-[#111318] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+          {/* Layout Switcher (单列/双列/三列/四列/列表) + Page Size + Sort + Poster */}
+          <div className="flex items-center justify-between gap-2.5 flex-wrap">
+            <div
+              role="group"
+              aria-label="艺人列表视图切换"
+              className="flex items-center gap-0.5 sm:gap-1 p-1 bg-[#EBEDF0] rounded-lg overflow-x-auto max-w-full"
             >
-              {batchCachingProgress ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-[#2557D6]" />
-                  <span className="tabular-nums">
-                    正在离线缓存 ({batchCachingProgress.done}/{batchCachingProgress.total})
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4 text-[#2557D6]" />
-                  <span className="tabular-nums">
-                    一键离线缓存全部档案（{uncachedArtists.length} 位）
-                  </span>
-                </>
-              )}
-            </button>
-          )}
+              {(
+                [
+                  { id: "single", label: "单列", icon: Square },
+                  { id: "grid2", label: "双列", icon: Columns2 },
+                  { id: "grid3", label: "三列", icon: Columns3 },
+                  { id: "grid4", label: "四列", icon: Grid2x2 },
+                  { id: "list", label: "列表", icon: LayoutList },
+                ] as const
+              ).map((mode) => {
+                const Icon = mode.icon;
+                const active = directoryLayout === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDirectoryLayout(mode.id)}
+                    aria-pressed={active}
+                    className={`min-h-[36px] px-2 sm:px-2.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? "bg-white text-[#111318] shadow-xs"
+                        : "text-[#5B6270] hover:text-[#111318]"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{mode.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 min-w-[260px]">
+              <select
+                aria-label="每页显示数量"
+                value={directoryPageSize}
+                onChange={(e) =>
+                  setDirectoryPageSize(Number(e.target.value) as DirectoryPageSizeOption)
+                }
+                className="min-h-[42px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs sm:text-sm text-[#111318] focus:outline-none focus:border-[#2557D6] cursor-pointer"
+              >
+                <option value={20}>20 张/页</option>
+                <option value={50}>50 张/页</option>
+                <option value={100}>100 张/页</option>
+                <option value={0}>全部显示</option>
+              </select>
+
+              <select
+                aria-label="艺人排序方式"
+                value={directorySortMode}
+                onChange={(e) => setDirectorySortMode(e.target.value as DirectorySortMode)}
+                className="min-h-[42px] px-2.5 py-1.5 rounded-lg border border-[#E2E5EA] bg-white text-xs sm:text-sm text-[#111318] focus:outline-none focus:border-[#2557D6] cursor-pointer"
+              >
+                <option value="owned_desc">收录最多</option>
+                <option value="spins_desc">聆听最多</option>
+                <option value="name_asc">名称升序</option>
+                <option value="updated_desc">最近更新</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setIsPosterModalOpen(true)}
+                title="生成黑胶晒碟海报"
+                className="ml-auto min-h-[42px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EEF4FF] hover:border-[#2557D6] text-xs font-medium text-[#111318] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Share2 className="w-3.5 h-3.5 text-[#2557D6] shrink-0" />
+                <span>海报</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2124,133 +2575,420 @@ export function ArtistProfileView({
           <Users className="w-10 h-10 text-[#8D95A5] mx-auto mb-3" />
           <p className="text-base font-semibold text-[#111318]">还没有可展示的艺术家</p>
           <p className="text-sm text-[#5B6270] mt-1">
-            先拍照添加黑胶唱片，或在上方直接输入你感兴趣的音乐人姓名即可生成生平与集碟 Checklist
+            先拍照添加黑胶唱片，点击上方「传封面识艺人」，或输入音乐人姓名新建档案
           </p>
         </div>
       ) : (
-        <div className="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredDirectory.map((item) => {
-            const cached = findCachedArtist(item.name);
-            const hasValidCache = isProfileValid(cached);
-            const reconciledCard = hasValidCache
-              ? reconcileArtistWithVinyls(cached, vinyls)
-              : null;
-            const totalCore = reconciledCard
-              ? cached?.customTotalAlbums && cached.customTotalAlbums > 0
-                ? Math.floor(cached.customTotalAlbums)
-                : reconciledCard.totalCount
-              : 0;
-            const ownedNum = reconciledCard ? reconciledCard.ownedCount : item.ownedCount;
-            const isConfirming = confirmDeleteArtistKey === item.artistKey;
-            return (
-              <div
-                key={item.artistKey}
-                className="bg-white border border-[#E2E5EA] hover:border-[#2557D6] rounded-2xl p-4 flex flex-col justify-between gap-3 transition-colors group"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectArtistName(item.name)}
-                    className="flex items-center gap-3.5 min-w-0 flex-1 text-left cursor-pointer"
-                  >
-                    <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
-                      <CoverImage
-                        src={cached?.coverImage || item.covers[0]}
-                        alt={item.name}
-                        title={item.name}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="font-display text-base font-semibold text-[#111318] group-hover:text-[#2557D6] truncate">
-                        {item.name}
-                      </h2>
-                      <p className="text-xs text-[#5B6270] mt-1 tabular-nums truncate">
-                        已收 {ownedNum} 张 · 累计听 {item.totalSpins} 次
-                        {totalCore > 0 ? ` · 核心共 ${totalCore} 张` : ""}
-                      </p>
-                      <p className="text-xs mt-0.5 truncate">
-                        <span className={hasValidCache ? "text-[#15803D]" : "text-[#8D95A5]"}>
-                          {hasValidCache ? "已本地缓存" : "点击下载并缓存"}
-                        </span>
-                        {item.genres.size > 0 && (
-                          <span className="text-[#8D95A5]">
-                            {" · "}
-                            {Array.from(item.genres).join(" / ")}
-                          </span>
-                        )}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex items-center shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmDeleteArtistKey((prev) =>
-                          prev === item.artistKey ? null : item.artistKey
-                        )
-                      }
-                      aria-label={`删除歌手 ${item.name}`}
-                      title="从档案移除"
-                      className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onSelectArtistName(item.name)}
-                      aria-label={`查看 ${item.name}`}
-                      className="min-w-[32px] min-h-[40px] flex items-center justify-center text-[#8D95A5] group-hover:text-[#2557D6] cursor-pointer"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                  </div>
-                </div>
-
-                {isConfirming && (
-                  <div className="pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2 flex-wrap">
-                    <span className="text-xs text-[#991B1B] font-medium">
-                      移出歌手档案？
-                    </span>
-                    <div className="flex items-center gap-1.5 flex-wrap">
+        <>
+          {directoryLayout === "list" ? (
+            <div className="mt-5 bg-white border border-[#E2E5EA] rounded-2xl divide-y divide-[#E2E5EA] overflow-hidden">
+              {pagedDirectory.map((item) => {
+                const cached = findCachedArtist(item.name);
+                const hasValidCache = isProfileValid(cached);
+                const reconciledCard = hasValidCache
+                  ? reconcileArtistWithVinyls(cached, vinyls)
+                  : null;
+                const totalCore = reconciledCard
+                  ? cached?.customTotalAlbums && cached.customTotalAlbums > 0
+                    ? Math.floor(cached.customTotalAlbums)
+                    : reconciledCard.totalCount
+                  : 0;
+                const ownedNum = reconciledCard ? reconciledCard.ownedCount : item.ownedCount;
+                const isConfirming = confirmDeleteArtistKey === item.artistKey;
+                return (
+                  <div key={item.artistKey} className="px-4 py-3 hover:bg-[#F6F7F8] transition-colors">
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteArtistKey(null)}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E2E5EA] bg-white text-xs text-[#111318] cursor-pointer"
+                        onClick={() => onSelectArtistName(item.name)}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
                       >
-                        取消
+                        <div className="w-11 h-11 rounded-lg overflow-hidden bg-[#EBEDF0] border border-[#E2E5EA] shrink-0">
+                          <CoverImage
+                            src={cached?.coverImage || item.covers[0]}
+                            alt={item.name}
+                            title={item.name}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h2 className="font-display text-sm font-semibold text-[#111318] group-hover:text-[#2557D6] truncate">
+                              {item.name}
+                            </h2>
+                            <span
+                              className={`text-[11px] shrink-0 ${
+                                hasValidCache ? "text-[#15803D]" : "text-[#8D95A5]"
+                              }`}
+                            >
+                              {hasValidCache ? "已缓存" : "待缓存"}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#5B6270] mt-0.5 tabular-nums truncate">
+                            已收 {ownedNum} 张 · 累计听 {item.totalSpins} 次
+                            {totalCore > 0 ? ` · 核心共 ${totalCore} 张` : ""}
+                            {item.genres.size > 0 ? ` · ${Array.from(item.genres).join(" / ")}` : ""}
+                          </p>
+                        </div>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDeleteArtistKey(null);
-                          void onDeleteArtist(item.artistKey, item.name, false);
-                        }}
-                        className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
-                      >
-                        {item.ownedCount > 0 ? "仅移出档案" : "删除"}
-                      </button>
-                      {item.ownedCount > 0 && (
+
+                      <div className="flex items-center shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            setConfirmDeleteArtistKey(null);
-                            void onDeleteArtist(item.artistKey, item.name, true);
-                          }}
-                          className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-xs font-medium cursor-pointer"
+                          onClick={() =>
+                            setConfirmDeleteArtistKey((prev) =>
+                              prev === item.artistKey ? null : item.artistKey
+                            )
+                          }
+                          aria-label={`删除歌手 ${item.name}`}
+                          title="从档案移除"
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
                         >
-                          并删 {item.ownedCount} 张唱片
+                          <Trash2 className="w-4 h-4" />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectArtistName(item.name)}
+                          aria-label={`查看 ${item.name}`}
+                          className="min-w-[32px] min-h-[38px] flex items-center justify-center text-[#8D95A5] hover:text-[#2557D6] cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isConfirming && (
+                      <div className="mt-2.5 pt-2.5 border-t border-[#E2E5EA] flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs text-[#991B1B] font-medium">移出歌手档案？</span>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteArtistKey(null)}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#E2E5EA] bg-white text-xs text-[#111318] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteArtistKey(null);
+                              void onDeleteArtist(item.artistKey, item.name, false);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#DC2626] text-white text-xs font-medium cursor-pointer"
+                          >
+                            {item.ownedCount > 0 ? "仅移出档案" : "删除"}
+                          </button>
+                          {item.ownedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteArtistKey(null);
+                                void onDeleteArtist(item.artistKey, item.name, true);
+                              }}
+                              className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#991B1B] text-white text-xs font-medium cursor-pointer"
+                            >
+                              并删 {item.ownedCount} 张唱片
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              className={`mt-6 grid ${
+                directoryLayout === "single"
+                  ? "grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
+                  : directoryLayout === "grid2"
+                    ? "grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5"
+                    : directoryLayout === "grid3"
+                      ? "grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-4"
+                      : "grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 sm:gap-3"
+              }`}
+            >
+              {pagedDirectory.map((item) => {
+                const cached = findCachedArtist(item.name);
+                const hasValidCache = isProfileValid(cached);
+                const reconciledCard = hasValidCache
+                  ? reconcileArtistWithVinyls(cached, vinyls)
+                  : null;
+                const totalCore = reconciledCard
+                  ? cached?.customTotalAlbums && cached.customTotalAlbums > 0
+                    ? Math.floor(cached.customTotalAlbums)
+                    : reconciledCard.totalCount
+                  : 0;
+                const ownedNum = reconciledCard ? reconciledCard.ownedCount : item.ownedCount;
+                const isConfirming = confirmDeleteArtistKey === item.artistKey;
+                const isSingle = directoryLayout === "single";
+                const isGrid2 = directoryLayout === "grid2";
+                const isGrid3 = directoryLayout === "grid3";
+                const isGrid4 = directoryLayout === "grid4";
+
+                return (
+                  <article
+                    key={item.artistKey}
+                    className={`bg-white border border-[#E2E5EA] hover:border-[#2557D6] flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5 group ${
+                      isSingle
+                        ? "rounded-2xl"
+                        : isGrid2
+                          ? "rounded-xl sm:rounded-2xl"
+                          : isGrid3
+                            ? "rounded-xl"
+                            : "rounded-lg sm:rounded-xl"
+                    }`}
+                  >
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => onSelectArtistName(item.name)}
+                        className={`relative aspect-square w-full overflow-hidden bg-[#EBEDF0] text-left cursor-pointer shrink-0 ${
+                          isSingle
+                            ? "rounded-t-2xl"
+                            : isGrid2
+                              ? "rounded-t-xl sm:rounded-t-2xl"
+                              : isGrid3
+                                ? "rounded-t-xl"
+                                : "rounded-t-lg sm:rounded-t-xl"
+                        }`}
+                      >
+                        <CoverImage
+                          src={cached?.coverImage || item.covers[0]}
+                          alt={item.name}
+                          title={item.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+
+                      <div
+                        className={
+                          isSingle
+                            ? "p-4"
+                            : isGrid2
+                              ? "p-2.5 sm:p-3.5"
+                              : isGrid3
+                                ? "p-2 sm:p-3"
+                                : "p-1.5 sm:p-2"
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectArtistName(item.name)}
+                          className="text-left w-full cursor-pointer"
+                        >
+                          <h2
+                            className={`font-display font-semibold text-[#111318] group-hover:text-[#2557D6] truncate transition-colors ${
+                              isSingle
+                                ? "text-base"
+                                : isGrid2
+                                  ? "text-sm sm:text-base"
+                                  : isGrid3
+                                    ? "text-xs sm:text-sm"
+                                    : "text-[11px] sm:text-xs"
+                            }`}
+                          >
+                            {item.name}
+                          </h2>
+                        </button>
+
+                        {isGrid4 ? (
+                          <p className="mt-0.5 text-[10px] sm:text-[11px] text-[#5B6270] truncate tabular-nums">
+                            {ownedNum}张 · {item.totalSpins}次
+                          </p>
+                        ) : isGrid3 ? (
+                          <p className="mt-0.5 text-[11px] text-[#5B6270] truncate tabular-nums">
+                            已收 {ownedNum} 张 · {item.totalSpins} 次
+                          </p>
+                        ) : (
+                          <>
+                            <p className="mt-1 text-xs text-[#5B6270] truncate tabular-nums">
+                              已收 {ownedNum} 张 · 累计听 {item.totalSpins} 次
+                              {totalCore > 0 ? ` · 核心共 ${totalCore} 张` : ""}
+                            </p>
+                            <p className="mt-0.5 text-[11px] sm:text-xs truncate">
+                              <span
+                                className={hasValidCache ? "text-[#15803D]" : "text-[#8D95A5]"}
+                              >
+                                {hasValidCache ? "已本地缓存" : "点击下载并缓存"}
+                              </span>
+                              {item.genres.size > 0 && (
+                                <span className="text-[#8D95A5]">
+                                  {" · "}
+                                  {Array.from(item.genres).join(" / ")}
+                                </span>
+                              )}
+                            </p>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={
+                        isSingle
+                          ? "px-4 pb-4"
+                          : isGrid2
+                            ? "px-2.5 pb-2.5 sm:px-3.5 sm:pb-3.5"
+                            : isGrid3
+                              ? "px-2 pb-2 sm:px-3 sm:pb-3"
+                              : "px-1.5 pb-1.5 sm:px-2 sm:pb-2"
+                      }
+                    >
+                      {isConfirming ? (
+                        <div className="pt-2 border-t border-[#E2E5EA] flex flex-wrap items-center justify-between gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteArtistKey(null)}
+                            className="min-h-[28px] px-1.5 py-0.5 rounded border border-[#E2E5EA] bg-white text-[10px] sm:text-[11px] text-[#111318] cursor-pointer"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteArtistKey(null);
+                              void onDeleteArtist(item.artistKey, item.name, false);
+                            }}
+                            className="min-h-[28px] px-1.5 py-0.5 rounded bg-[#DC2626] text-white text-[10px] sm:text-[11px] font-medium cursor-pointer"
+                          >
+                            {item.ownedCount > 0 ? "移出" : "删除"}
+                          </button>
+                          {item.ownedCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteArtistKey(null);
+                                void onDeleteArtist(item.artistKey, item.name, true);
+                              }}
+                              className="min-h-[28px] px-1.5 py-0.5 rounded bg-[#991B1B] text-white text-[10px] sm:text-[11px] font-medium cursor-pointer"
+                            >
+                              并删
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          className={`border-t border-[#E2E5EA] flex items-center justify-between gap-1 ${
+                            isSingle
+                              ? "pt-3"
+                              : isGrid2
+                                ? "pt-2"
+                                : isGrid3
+                                  ? "pt-1.5"
+                                  : "pt-1"
+                          }`}
+                        >
+                          <span
+                            className={`truncate tabular-nums ${
+                              hasValidCache ? "text-[#15803D]" : "text-[#8D95A5]"
+                            } ${isGrid4 ? "text-[10px]" : "text-[11px]"}`}
+                          >
+                            {isGrid4 || isGrid3
+                              ? hasValidCache
+                                ? "已缓存"
+                                : "待缓存"
+                              : totalCore > 0
+                                ? `进度 ${ownedNum}/${totalCore}`
+                                : `已收 ${ownedNum} 张`}
+                          </span>
+
+                          <div className="flex items-center shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteArtistKey((prev) =>
+                                  prev === item.artistKey ? null : item.artistKey
+                                )
+                              }
+                              aria-label={`删除歌手 ${item.name}`}
+                              title="从档案移除"
+                              className={`flex items-center justify-center rounded-md text-[#8D95A5] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer ${
+                                isGrid4
+                                  ? "w-5 h-5"
+                                  : isGrid3
+                                    ? "w-6 h-6"
+                                    : "w-8 h-8"
+                              }`}
+                            >
+                              <Trash2
+                                className={
+                                  isGrid4
+                                    ? "w-3 h-3"
+                                    : isGrid3
+                                      ? "w-3.5 h-3.5"
+                                      : "w-4 h-4"
+                                }
+                              />
+                            </button>
+                            {!isGrid4 && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectArtistName(item.name)}
+                                aria-label={`查看 ${item.name}`}
+                                className={`flex items-center justify-center text-[#8D95A5] group-hover:text-[#2557D6] cursor-pointer ${
+                                  isGrid3 ? "w-5 h-6" : "w-7 h-8"
+                                }`}
+                              >
+                                <ChevronRight className={isGrid3 ? "w-3.5 h-3.5" : "w-4 h-4"} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
-                )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Pagination Footer */}
+          <div className="mt-6 pt-4 border-t border-[#E2E5EA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#5B6270] tabular-nums">
+              {directoryPageSize === 0
+                ? `当前展示全部 ${filteredDirectory.length} 位艺人`
+                : `第 ${safeDirectoryPage} / ${totalDirectoryPages} 页 · 显示第 ${dirRangeStart}–${dirRangeEnd} 位（共 ${filteredDirectory.length} 位）`}
+            </p>
+
+            {directoryPageSize !== 0 && totalDirectoryPages > 1 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={safeDirectoryPage <= 1}
+                  onClick={() => handleDirectoryPageChange(safeDirectoryPage - 1)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-40 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer disabled:cursor-default"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  <span>上一页</span>
+                </button>
+
+                <span className="px-2.5 text-xs font-mono tabular-nums text-[#111318]">
+                  {safeDirectoryPage} / {totalDirectoryPages}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={safeDirectoryPage >= totalDirectoryPages}
+                  onClick={() => handleDirectoryPageChange(safeDirectoryPage + 1)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#E2E5EA] bg-white hover:bg-[#EBEDF0] disabled:opacity-40 text-xs font-medium text-[#111318] inline-flex items-center gap-1 cursor-pointer disabled:cursor-default"
+                >
+                  <span>下一页</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
-            );
-          })}
-        </div>
+            )}
+          </div>
+        </>
       )}
+
+      <PosterExportModal
+        isOpen={isPosterModalOpen}
+        onClose={() => setIsPosterModalOpen(false)}
+        mode="grid3x3"
+        vinyls={vinyls}
+      />
     </section>
   );
 }

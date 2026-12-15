@@ -224,6 +224,7 @@ export interface ResolvedThemePalette {
   accent: string;
   accentHover: string;
   accentSoft: string;
+  gold: string;
   effect: AmbientEffectType;
 }
 
@@ -251,33 +252,38 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
   let accent = isDark ? "#6B96FF" : "#2557D6";
   let accentHover = isDark ? "#85AAFF" : "#1D46B3";
   let accentSoft = isDark ? "rgba(107, 150, 255, 0.18)" : "#EEF4FF";
+  let gold = isDark ? "#E6B86A" : "#B8862D";
   let effect: AmbientEffectType = "none";
 
   if (settings.preset === "christmas") {
-    canvas = isDark ? "#0B1410" : "#F4F7F4";
-    surface = isDark ? "#14221C" : "#FFFFFF";
-    surfaceMuted = isDark ? "#20332B" : "#E7EFEA";
-    surfaceAlt = isDark ? "#192A23" : "#F6FAF7";
-    ink = isDark ? "#F3F7F4" : "#111318";
-    inkMuted = isDark ? "#C5D4CA" : "#526058";
-    inkSubtle = isDark ? "#93AA9D" : "#7B8C82";
-    line = isDark ? "#2B4339" : "#DCE5DD";
-    accent = isDark ? "#F26D6D" : "#B91C1C";
-    accentHover = isDark ? "#FF8585" : "#991B1B";
-    accentSoft = isDark ? "rgba(242, 109, 109, 0.18)" : "#FEF2F2";
+    // Light: Nordic frost-window snow & evergreen / Dark: Fireside pine & warm amber candlelight
+    canvas = isDark ? "#08120E" : "#F1F6FA";
+    surface = isDark ? "#11211A" : "#FFFFFF";
+    surfaceMuted = isDark ? "#1B3228" : "#E4EEF4";
+    surfaceAlt = isDark ? "#152820" : "#F6FAFD";
+    ink = isDark ? "#F3F8F5" : "#101B18";
+    inkMuted = isDark ? "#C2D6CB" : "#4A615A";
+    inkSubtle = isDark ? "#8BA698" : "#768D88";
+    line = isDark ? "#27473A" : "#D3E1E7";
+    accent = isDark ? "#F06B6B" : "#B91C1C";
+    accentHover = isDark ? "#FF8484" : "#991B1B";
+    accentSoft = isDark ? "rgba(240, 107, 107, 0.18)" : "#FEF2F2";
+    gold = isDark ? "#F3C669" : "#B5832E";
     effect = "snow";
   } else if (settings.preset === "cny") {
-    canvas = isDark ? "#160D0F" : "#FAF5F2";
-    surface = isDark ? "#231518" : "#FFFFFF";
-    surfaceMuted = isDark ? "#362126" : "#F2E6E1";
-    surfaceAlt = isDark ? "#2B1A1E" : "#FCF8F6";
-    ink = isDark ? "#FAF3F0" : "#1F1412";
-    inkMuted = isDark ? "#DFC7C1" : "#634C48";
-    inkSubtle = isDark ? "#B4958F" : "#8E746F";
-    line = isDark ? "#462A30" : "#EBDAD3";
-    accent = isDark ? "#F67056" : "#C8231C";
-    accentHover = isDark ? "#FF8A73" : "#A61B15";
-    accentSoft = isDark ? "rgba(246, 112, 86, 0.18)" : "#FEF2EE";
+    // Light: Warm Xuan rice paper + vermilion + gilded trim / Dark: Black-gold lacquerware + lantern glow
+    canvas = isDark ? "#140B0D" : "#FBF5EE";
+    surface = isDark ? "#201215" : "#FFFFFF";
+    surfaceMuted = isDark ? "#311C20" : "#F2E6DA";
+    surfaceAlt = isDark ? "#27161A" : "#FCF8F4";
+    ink = isDark ? "#FAF2EC" : "#1F1311";
+    inkMuted = isDark ? "#E0C6BE" : "#644B45";
+    inkSubtle = isDark ? "#B4948C" : "#8F736B";
+    line = isDark ? "#4A2C2A" : "#E8D5C5";
+    accent = isDark ? "#F46A50" : "#C6281E";
+    accentHover = isDark ? "#FF836B" : "#A21C14";
+    accentSoft = isDark ? "rgba(244, 106, 80, 0.18)" : "#FEF1EC";
+    gold = isDark ? "#EAB34D" : "#B88424";
     effect = "pegasus";
   } else if (settings.preset === "custom") {
     const t = settings.customTokens || {};
@@ -308,6 +314,7 @@ export function resolveThemePalette(settings: ThemeSettings): ResolvedThemePalet
     accent,
     accentHover,
     accentSoft,
+    gold,
     effect,
   };
 }
@@ -353,6 +360,7 @@ export function applyThemeToDocument(settings: ThemeSettings): ResolvedThemePale
   root.style.setProperty("--gl-accent", palette.accent);
   root.style.setProperty("--gl-accent-hover", palette.accentHover);
   root.style.setProperty("--gl-accent-soft", palette.accentSoft);
+  root.style.setProperty("--gl-gold", palette.gold);
 
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {

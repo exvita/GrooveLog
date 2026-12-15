@@ -8,6 +8,15 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 ---
 
+## 手机端截图
+<p>
+<img width="270" alt="IMG_6668" src="https://github.com/user-attachments/assets/42af4f70-aefb-4c2c-a1c6-78c13717c601" />
+<img width="270" alt="IMG_6669" src="https://github.com/user-attachments/assets/2af75667-66ec-4696-b3e5-e3e5b47001b1" />
+<img width="270" alt="IMG_6670" src="https://github.com/user-attachments/assets/d05d5c38-2069-4ddd-8d3a-38d0c4da1b2d" />
+</p>
+
+---
+
 ## V1.6 更新内容
 - **藏品页默认视图与工具栏对齐**：默认改为四列视图与每页 100 张展示，每页数量与排序靠左对齐、「海报」按钮固定在最右侧。
 - **艺人 / 合辑系列页排版统一**：标题移至顶部配 50% 等宽切换标签，单列至四列改用上方正方封面卡片、默认列表视图，并配齐 `20/50/100/全部` 分页与最右侧「海报」按钮。
@@ -51,15 +60,6 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 
 ---
 
-## 手机端截图
-<p>
-<img width="270" alt="IMG_6668" src="https://github.com/user-attachments/assets/42af4f70-aefb-4c2c-a1c6-78c13717c601" />
-<img width="270" alt="IMG_6669" src="https://github.com/user-attachments/assets/2af75667-66ec-4696-b3e5-e3e5b47001b1" />
-<img width="270" alt="IMG_6670" src="https://github.com/user-attachments/assets/d05d5c38-2069-4ddd-8d3a-38d0c4da1b2d" />
-</p>
-
----
-
 ## 核心功能
 ### 1. 拍照识碟、半盘颜色预览与三级数据库匹配
 - 点击顶部 **「拍照加碟」** 直接调起手机相机拍照，或通过「相册 / 手动」选图；支持左右 90° 旋转摆正后再识别封面。
@@ -89,9 +89,9 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 ## 技术栈
 
 - **前端框架**：React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + Lucide Icons
-- **动效与氛围**：Motion + HTML5 Canvas 轻量微粒系统（6 瓣真实雪花 / 飞舞飞马，极简主题纯无特效）
-- **本地存储与离线**：Browser IndexedDB（黑胶档案、聆听日志、艺人/系列缓存、自定义壁纸）+ `localStorage`（视图偏好、多模型 API 配置、主题字体设置）+ `vite-plugin-pwa`
-- **AI 与外部检索**：`@google/genai` SDK（`gemini-3.5-flash-lite` 主力模型 + `gemini-3.1-flash-lite` 备选兜底）、OpenAI 兼容及 Anthropic 协议透传；联动 Apple Music / iTunes、MusicBrainz 与公开目录检索
+- **动效与氛围**：Motion + HTML5 Canvas 轻量微粒系统（6 瓣雪花 / 飞马鎏金星尘 / 节日放碟微粒，极简主题纯无特效）
+- **本地存储与离线**：Browser IndexedDB（黑胶档案、聆听日志、艺人/系列缓存、自定义壁纸）+ `localStorage`（视图/分页偏好、多模型 API 配置、主题字体与唱针参数）+ `vite-plugin-pwa`
+- **AI 与外部检索**：`@google/genai` SDK（`gemini-3.5-flash-lite` 主力模型 + `gemini-3.1-flash-lite` 备选兜底）、OpenAI 兼容及 Anthropic 协议透传；联动 Apple Music / iTunes、MusicBrainz / Cover Art Archive 与公开目录检索
 - **后端代理（二选一）**：Node.js / Express（`server.ts`）或 Apache + PHP 7.4–8.3（`public/api/index.php`）
 
 ---
@@ -99,31 +99,62 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 ## 目录结构
 
 ```text
+├── .env.example                    # 环境变量示例（GEMINI_API_KEY）
 ├── index.html                      # 应用入口 HTML、防自动放大 Viewport 与 PWA 元数据
+├── package.json                    # 项目依赖与 dev / build / lint / start 脚本
 ├── server.ts                       # Express 开发/生产服务器与多模型 API 后端代理
+├── tsconfig.json                   # TypeScript 编译配置
 ├── vite.config.ts                  # Vite 8 与 PWA（Service Worker / Manifest）配置
+├── BLUEHOST_DEPLOY.md              # Bluehost 共享空间详细部署说明
 ├── public/
 │   ├── .htaccess                   # Apache 重写、SPA 路由回退与敏感文件保护规则
-│   ├── icon.svg / pwa-*.png        # PWA 应用图标资源
+│   ├── icon.svg                    # 应用矢量主图标
+│   ├── apple-touch-icon.png        # iOS 主屏幕图标
+│   ├── pwa-192x192.png             # PWA 192×192 图标
+│   ├── pwa-512x512.png             # PWA 512×512 图标
+│   ├── pwa-maskable-512x512.png    # PWA 自适应遮罩图标
 │   └── api/
 │       ├── index.php               # PHP 后端代理（Bluehost / Apache 共享主机用）
 │       └── config.example.php      # PHP 端默认 API Key 配置示例
-├── src/
-│   ├── App.tsx                     # 主应用状态调度、主题变量同步与页面路由
-│   ├── index.css                   # 全局样式、移动端防缩放规则与主题 CSS 变量映射
-│   ├── types/vinyl.ts              # 唱片、盘面颜色、艺人/系列与备份数据结构定义
-│   ├── lib/
-│   │   ├── ambientContext.ts       # 本地时段/节气/节假日与可选定位上下文构建
-│   │   ├── apiClient.ts            # 前端多模型 API 请求封装（默认 Gemini / 国内 / 国外）
-│   │   ├── careLedger.ts           # 唱针工时配置、损耗计算与黑胶养护日期工具
-│   │   ├── db.ts                   # IndexedDB 本地数据库封装与完整备份导入导出
-│   │   ├── discColors.ts           # 黑胶盘面色彩与透明材质视觉配置
-│   │   ├── imageUtils.ts           # 前端图片旋转、正方形裁剪与 WebP 压缩工具
-│   │   ├── posterGenerator.ts      # 纯本地 Canvas 2×2/3×3/4×4 宫格与单张 PNG 海报合成
-│   │   ├── sampleData.ts           # 首次体验示例黑胶数据
-│   │   └── theme.ts                # 极简/圣诞/生肖主题解析、字体字号与自定义配色管理
-│   └── components/                 # 藏品架、半盘预览、海报导出弹窗、拍照入库、详情抽屉、艺人/系列、统计(含此刻点碟与养护账本)、推荐、特效与设置组件
-└── BLUEHOST_DEPLOY.md              # Bluehost 共享空间详细部署说明
+└── src/
+    ├── main.tsx                    # React 应用挂载入口
+    ├── App.tsx                     # 主应用状态调度、主题同步与页面路由
+    ├── index.css                   # 全局样式、暗黑/节日变量映射与封套纹理规则
+    ├── assets/images/              # 本地静态示例图与默认封套资源
+    ├── types/
+    │   └── vinyl.ts                # 唱片、盘面颜色、艺人/系列、养护与备份数据结构
+    ├── hooks/
+    │   └── usePWAInstall.ts        # PWA 安装提示与主屏幕状态 Hook
+    ├── lib/
+    │   ├── ambientContext.ts       # 本地时段/节气/节假日与可选定位上下文构建
+    │   ├── apiClient.ts            # 前端多模型 API 请求封装（默认 Gemini / 国内 / 国外）
+    │   ├── careLedger.ts           # 唱针工时配置、损耗计算与黑胶养护日期工具
+    │   ├── db.ts                   # IndexedDB 本地数据库封装与完整 JSON 备份导入导出
+    │   ├── discColors.ts           # 黑胶盘面色彩与透明材质视觉配置
+    │   ├── imageUtils.ts           # 前端图片旋转、正方形裁剪与 WebP 压缩工具
+    │   ├── posterGenerator.ts      # 纯本地 Canvas 2×2/3×3/4×4 宫格与单张 PNG 海报合成
+    │   ├── sampleData.ts           # 首次体验示例黑胶数据
+    │   ├── theme.ts                # 极简/圣诞/生肖主题解析、字体字号与自定义配色管理
+    │   └── themeContext.tsx        # 运行时主题预设与昼夜状态 Context
+    └── components/
+        ├── AmbientEffects.tsx      # Canvas 节日飘雪 / 飞马鎏金微粒系统
+        ├── ApiSettingsModal.tsx    # 多模型 API 通道配置与连通性测试弹窗
+        ├── ArtistProfileView.tsx   # 个人/乐队档案、传封面识艺人、Check List 与分页列表
+        ├── BackupModal.tsx         # 本地 JSON 备份导出与合并/覆盖恢复弹窗
+        ├── CaptureDrawer.tsx       # 拍照/选图旋转校对、AI 识碟与三级数据库匹配抽屉
+        ├── CoverImage.tsx          # 统一封面加载、占位图与错误回退组件
+        ├── PosterExportModal.tsx   # 2×2/3×3/4×4 与单张黑胶海报皮肤预览与导出弹窗
+        ├── PWAInstallButton.tsx    # 添加到桌面 App 安装按钮组件
+        ├── RecommendationsView.tsx # 猜你喜欢与想收愿望单页面
+        ├── SeriesCatalogView.tsx   # 合辑系列识别、全卷收集表与多视图分页列表
+        ├── SettingsView.tsx        # 底部设置页（API 通道、界面主题、备份与 PWA 入口）
+        ├── SpinBurst.tsx           # 「聆听 +1」转盘飞溅微粒动效（含节日专属雪花/金星）
+        ├── StarRating.tsx          # 1–5 星交互评分组件
+        ├── StatsView.tsx           # 聆听统计、AI「此刻点碟」、流派/盘面分布与养护账本
+        ├── TopBarAndNav.tsx        # 顶部节日装饰栏与底部 5 Tab 导航
+        ├── VinylDetailDrawer.tsx   # 唱片详情、盘面换色、编辑歌单、养护打卡与单张海报导出
+        ├── VinylDiscPreview.tsx    # 半盘/全盘 SVG 质感唱盘渲染组件
+        └── VinylShelfView.tsx      # 藏品架（单/双/三/四列/列表、100张分页、排序与海报入口）
 ```
 
 ---
@@ -133,7 +164,7 @@ GrooveLog 是一款面向黑胶唱片收藏者的 **本地优先（Local-First�
 1. 安装依赖：`npm install`
 2. 配置环境变量（可选，亦可启动后在「设置 → API 接口」填写）：`cp .env.example .env` 并填入 `GEMINI_API_KEY`
 3. 启动开发服务器（默认监听 `3000` 端口）：`npm run dev`
-4. 类型检查与生产构建：`npm run lint && npm run build`（产物位于 `dist/`）
+4. 类型检查与生产构建：`npm run lint && npm run build`（产物位于 `dist/`，生产直跑可执行 `npm start`）
 
 ---
 

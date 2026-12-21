@@ -436,12 +436,19 @@ export function getActiveApiSummaryLabel(): string {
   return "";
 }
 
+function getAppBasePrefix(): string {
+  const raw = import.meta.env.BASE_URL || "/";
+  if (!raw || raw === "/" || raw === "./") return "";
+  return raw.replace(/\/+$/, "");
+}
+
 export function buildApiUrl(path: string, overrideBaseUrl?: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   const rawBase =
     typeof overrideBaseUrl === "string" ? overrideBaseUrl : getCustomApiConfig().apiBaseUrl;
   const cleanBase = sanitizeBaseUrlInput(rawBase).replace(/\/api(?:\/index\.php)?$/i, "");
-  return cleanBase ? `${cleanBase}${normalizedPath}` : normalizedPath;
+  if (cleanBase) return `${cleanBase}${normalizedPath}`;
+  return `${getAppBasePrefix()}${normalizedPath}`;
 }
 
 export async function safeReadJsonResponse<T = Record<string, unknown>>(

@@ -747,7 +747,7 @@ export async function generateSingleVinylPoster(
     footerY
   );
   ctx.textAlign = "right";
-  ctx.fillText("vinyl.exvita.com", width - paddingX, footerY);
+  ctx.fillText("exvita.com/vinyl", width - paddingX, footerY);
 
   return canvasToPngOutput(canvas);
 }

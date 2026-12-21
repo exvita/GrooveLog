@@ -652,7 +652,7 @@ async function searchDeezerCovers(
   }
 }
 
-const MUSICBRAINZ_UA = "GrooveLogVinylCollector/1.2 (contact@vinyl.exvita.com)";
+const MUSICBRAINZ_UA = "GrooveLogVinylCollector/1.2 (contact@exvita.com)";
 let mbQueuePromise: Promise<void> = Promise.resolve();
 let lastMbAt = 0;
 

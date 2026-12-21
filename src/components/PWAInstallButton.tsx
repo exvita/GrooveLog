@@ -1,10 +1,13 @@
 import { Share, Smartphone, X } from "lucide-react";
 import { useState } from "react";
 import { useOnlineStatus, usePWAInstall } from "../hooks/usePWAInstall";
+import { useScrollLock } from "../hooks/useScrollLock";
 
 export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
+
+  useScrollLock(showGuide);
 
   if (isInstalled) return null;
 
@@ -33,7 +36,7 @@ export function PWAInstallButton() {
       </button>
 
       {showGuide && (
-        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs p-0 md:p-4">
+        <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs p-0 md:p-4 overscroll-contain">
           <div
             role="dialog"
             aria-modal="true"

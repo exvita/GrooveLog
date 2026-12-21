@@ -1,5 +1,6 @@
 Options -Indexes -MultiViews
 RewriteEngine On
+RewriteBase /vinyl/
 
 # Protect PHP config files from direct HTTP access
 <FilesMatch "^config(\.example)?\.php$">

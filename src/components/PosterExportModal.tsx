@@ -1,5 +1,7 @@
 import { Download, Loader2, Maximize2, RefreshCw, Share2, Sparkles, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
+import { buildApiUrl } from "../lib/apiClient";
 import {
   generateGrid3x3Poster,
   generateSingleVinylPoster,
@@ -80,6 +82,8 @@ export function PosterExportModal({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const activeObjectUrlRef = useRef<string | null>(null);
   const prevOpenRef = useRef(false);
+
+  useScrollLock(isOpen);
 
   const cellCount = gridSize === "2x2" ? 4 : gridSize === "4x4" ? 16 : 9;
 
@@ -226,7 +230,7 @@ export function PosterExportModal({
       try {
         const imageBase64 = await blobToDataUrl(posterOutput.blob);
         if (cancelled) return;
-        const res = await fetch("/api/poster/prepare", {
+        const res = await fetch(buildApiUrl("/api/poster/prepare"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ imageBase64, filename }),
@@ -286,7 +290,7 @@ export function PosterExportModal({
   }
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center bg-black/55 backdrop-blur-xs">
+    <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center bg-black/55 backdrop-blur-xs overscroll-contain">
       <div
         role="dialog"
         aria-modal="true"
@@ -318,7 +322,7 @@ export function PosterExportModal({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto flex-1 space-y-4 pb-safe">
+        <div className="p-5 overflow-y-auto overscroll-contain flex-1 space-y-4 pb-safe">
           {/* Controls */}
           <div className="p-3.5 rounded-xl bg-[#F6F7F8] border border-[#E2E5EA] space-y-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -553,7 +557,7 @@ export function PosterExportModal({
       {/* Fullscreen High-Res Long-Press Viewer (100% reliable on iOS Safari / PWA / WeChat) */}
       {isFullscreenPreview && posterOutput && (
         <div
-          className="fixed inset-0 z-[80] bg-black/92 flex flex-col items-center justify-between p-4 pb-safe"
+          className="fixed inset-0 z-[80] bg-black/92 flex flex-col items-center justify-between p-4 pb-safe overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-label="高清海报大图"
@@ -572,7 +576,7 @@ export function PosterExportModal({
             </button>
           </div>
 
-          <div className="flex-1 w-full flex items-center justify-center overflow-auto py-3">
+          <div className="flex-1 w-full flex items-center justify-center overflow-auto overscroll-contain py-3">
             <img
               src={posterOutput.objectUrl}
               alt="黑胶纪念海报高清原图"

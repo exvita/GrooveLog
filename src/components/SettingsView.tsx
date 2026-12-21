@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
 import {
   buildSampleThemeTemplateJson,
   getCurrentChineseZodiacInfo,
@@ -69,6 +70,8 @@ export function SettingsView({
   const [themeError, setThemeError] = useState<string | null>(null);
   const [isSpecModalOpen, setIsSpecModalOpen] = useState(false);
   const [copiedWhich, setCopiedWhich] = useState<"spec" | "json" | null>(null);
+
+  useScrollLock(isSpecModalOpen);
 
   const zodiacInfo = getCurrentChineseZodiacInfo();
 
@@ -677,7 +680,7 @@ ${sampleJsonText}`;
       {/* Custom Theme File Specification & Copy/Export Modal */}
       {isSpecModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 overscroll-contain"
           role="dialog"
           aria-modal="true"
           aria-labelledby="custom-spec-modal-title"
@@ -708,7 +711,7 @@ ${sampleJsonText}`;
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs text-[#5B6270] leading-relaxed">
+            <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-4 text-xs text-[#5B6270] leading-relaxed">
               <div className="p-3.5 rounded-xl bg-[#F9FAFB] border border-[#E2E5EA] space-y-2 break-words">
                 <p className="font-semibold text-[#111318]">1. 背景图片标准</p>
                 <p>

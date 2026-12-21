@@ -674,7 +674,7 @@ function verifyVisualCoverMatch(string $apiKey, array $referenceImage, array $ca
     }
 }
 
-define('MUSICBRAINZ_UA', 'GrooveLogVinylCollector/1.2 (contact@vinyl.exvita.com)');
+define('MUSICBRAINZ_UA', 'GrooveLogVinylCollector/1.2 (contact@exvita.com)');
 
 function fetchMusicBrainzJson(string $url): ?array {
     static $lastMbRequestAt = 0.0;
@@ -1444,11 +1444,15 @@ try {
             sendJson(['error' => '服务器临时目录不可写，请使用全屏长按存图。'], 500);
         }
 
+        $scriptDir = str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/api/index.php'));
+        $apiBasePrefix = preg_replace('#/api$#', '', rtrim($scriptDir, '/'));
+        if ($apiBasePrefix === '/') $apiBasePrefix = '';
+
         sendJson([
             'token' => $token,
             'filename' => $filename,
-            'downloadUrl' => '/api/poster/file?token=' . $token . '&disposition=attachment',
-            'viewUrl' => '/api/poster/file?token=' . $token . '&disposition=inline',
+            'downloadUrl' => $apiBasePrefix . '/api/poster/file?token=' . $token . '&disposition=attachment',
+            'viewUrl' => $apiBasePrefix . '/api/poster/file?token=' . $token . '&disposition=inline',
         ]);
     }
 

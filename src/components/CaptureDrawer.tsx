@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
 import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import { isVariousArtists } from "../lib/db";
 import {
@@ -102,6 +103,8 @@ export function CaptureDrawer({
   const [aiSummary, setAiSummary] = useState("");
   const [confidence, setConfidence] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
+
+  useScrollLock(isOpen);
 
   // Editable archive form state
   const [title, setTitle] = useState("");
@@ -552,7 +555,7 @@ export function CaptureDrawer({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs overscroll-contain">
       <div
         role="dialog"
         aria-modal="true"
@@ -597,7 +600,7 @@ export function CaptureDrawer({
         />
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto flex-1">
+        <div className="p-5 overflow-y-auto overscroll-contain flex-1">
           {identifyError && (
             <div className="mb-4 p-3.5 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-sm flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />

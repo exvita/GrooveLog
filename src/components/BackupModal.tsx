@@ -1,6 +1,7 @@
 import { AlertCircle, Check, Download, Trash2, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ChangeEvent } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
 import { exportDatabaseBackup, importDatabaseBackup } from "../lib/db";
 import type { GrooveLogBackup } from "../types/vinyl";
 
@@ -22,6 +23,8 @@ export function BackupModal({
   const [importMode, setImportMode] = useState<"merge" | "replace">("merge");
   const [confirmClear, setConfirmClear] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useScrollLock(isOpen);
 
   if (!isOpen) return null;
 
@@ -79,7 +82,7 @@ export function BackupModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs overscroll-contain">
       <div
         role="dialog"
         aria-modal="true"

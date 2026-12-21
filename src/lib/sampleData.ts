@@ -1,7 +1,9 @@
 import { normalizeArtistKey } from "./db";
 import type { ArtistProfile, ListeningLog, VinylRecord, WishlistItem } from "../types/vinyl";
 
-export const EMPTY_SLEEVE_IMAGE = "/src/assets/images/empty_turntable_sleeve_1795833185730.jpg";
+const BASE_PREFIX = (import.meta.env.BASE_URL || "/").replace(/\/+$/, "");
+
+export const EMPTY_SLEEVE_IMAGE = `${BASE_PREFIX}/src/assets/images/empty_turntable_sleeve_1795833185730.jpg`;
 
 export function buildSampleCollection(): {
   vinyls: VinylRecord[];
@@ -23,7 +25,7 @@ export function buildSampleCollection(): {
       format: '12" LP · 33⅓ RPM',
       moodTags: ["硬波普现场", "热力鼓点", "铜管对话", "深夜微醺"],
       keyTracks: ["Close Your Eyes", "Chicken an' Dumplins", "Moanin'"],
-      coverImage: "/src/assets/images/sample_jazz_cobalt_1795833184616.jpg",
+      coverImage: `${BASE_PREFIX}/src/assets/images/sample_jazz_cobalt_1795833184616.jpg`,
       playCount: 9,
       lastPlayedAt: now - 3 * 60 * 60 * 1000,
       createdAt: now - 21 * day,
@@ -39,7 +41,7 @@ export function buildSampleCollection(): {
       format: '12" LP · 33⅓ RPM',
       moodTags: ["海风放克", "东京夏夜", "清亮吉他", "律动贝斯"],
       keyTracks: ["Sparkle", "Music Book", "Loveland, Island"],
-      coverImage: "/src/assets/images/sample_citypop_sunset_1795833185065.jpg",
+      coverImage: `${BASE_PREFIX}/src/assets/images/sample_citypop_sunset_1795833185065.jpg`,
       playCount: 14,
       lastPlayedAt: now - 1 * day,
       createdAt: now - 14 * day,
@@ -55,7 +57,7 @@ export function buildSampleCollection(): {
       format: '2×12" LP · 33⅓ RPM',
       moodTags: ["新古典氛围", "温暖磁带", "专注夜间", "钢琴与合成器"],
       keyTracks: ["Says", "For - Peter - Toilet Brushes - More", "Hammers"],
-      coverImage: "/src/assets/images/sample_ambient_minimal_1795833184912.jpg",
+      coverImage: `${BASE_PREFIX}/src/assets/images/sample_ambient_minimal_1795833184912.jpg`,
       playCount: 6,
       lastPlayedAt: now - 2 * day,
       createdAt: now - 9 * day,
@@ -71,7 +73,7 @@ export function buildSampleCollection(): {
       format: '12" LP · 33⅓ RPM',
       moodTags: ["芝加哥灵魂乐", "温暖假音", "管弦律动", "模拟厚实感"],
       keyTracks: ["Move On Up", "(Don't Worry) If There's a Hell Below", "The Makings of You"],
-      coverImage: "/src/assets/images/sample_soul_groove_1795833185352.jpg",
+      coverImage: `${BASE_PREFIX}/src/assets/images/sample_soul_groove_1795833185352.jpg`,
       playCount: 4,
       lastPlayedAt: now - 5 * day,
       createdAt: now - 4 * day,

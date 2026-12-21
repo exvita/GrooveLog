@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
 import { apiFetch, safeReadJsonResponse } from "../lib/apiClient";
 import { formatCareDateLabel } from "../lib/careLedger";
 import { isVariousArtists } from "../lib/db";
@@ -131,6 +132,8 @@ export function VinylDetailDrawer({
   const [isSpinning, setIsSpinning] = useState(false);
   const [spinAnimKey, setSpinAnimKey] = useState(0);
   const spinTimerRef = useRef<number | null>(null);
+
+  useScrollLock(Boolean(vinyl));
 
   useEffect(() => {
     return () => {
@@ -494,7 +497,7 @@ export function VinylDetailDrawer({
   const googleSearchUrl = `https://www.google.com/search?q=${encodeURIComponent(`${cleanQueryText} vinyl album`)}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end bg-black/50 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-end md:items-stretch md:justify-end bg-black/50 backdrop-blur-xs overscroll-contain">
       <div
         role="dialog"
         aria-modal="true"
@@ -548,7 +551,7 @@ export function VinylDetailDrawer({
         </div>
 
         {/* Scrollable Content */}
-        <div className="p-5 overflow-y-auto flex-1 space-y-6 pb-safe">
+        <div className="p-5 overflow-y-auto overscroll-contain flex-1 space-y-6 pb-safe">
           {!isEditing ? (
             <>
               {/* Album Cover with Peeking Half-Vinyl Disc & Core Metadata */}
@@ -938,7 +941,7 @@ export function VinylDetailDrawer({
                 )}
 
                 {vinyl.tracklist && vinyl.tracklist.length > 0 ? (
-                  <ol className="rounded-xl border border-[#E2E5EA] bg-[#F9FAFB] divide-y divide-[#E2E5EA] max-h-72 overflow-y-auto">
+                  <ol className="rounded-xl border border-[#E2E5EA] bg-[#F9FAFB] divide-y divide-[#E2E5EA] max-h-72 overflow-y-auto overscroll-contain">
                     {vinyl.tracklist.map((track, idx) => (
                       <li
                         key={`${idx}-${track.title}`}

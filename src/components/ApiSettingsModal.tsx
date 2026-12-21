@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useScrollLock } from "../hooks/useScrollLock";
 import {
   ALL_API_PRESETS,
   apiFetch,
@@ -94,6 +95,8 @@ export function ApiSettingsModal({
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const bodyRef = useRef<HTMLDivElement>(null);
+
+  useScrollLock(isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -361,7 +364,7 @@ export function ApiSettingsModal({
   const defaultTestRes = testResults["__default__"];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 backdrop-blur-xs overscroll-contain">
       <div
         role="dialog"
         aria-modal="true"
@@ -418,7 +421,7 @@ export function ApiSettingsModal({
         </div>
 
         {/* Body */}
-        <div ref={bodyRef} className="flex-1 overflow-y-auto p-5 space-y-4 pb-safe">
+        <div ref={bodyRef} className="flex-1 overflow-y-auto overscroll-contain p-5 space-y-4 pb-safe">
           {formMode !== null ? (
             <form onSubmit={handleSubmitDraft} className="space-y-4">
               {/* Quick Templates */}
@@ -900,7 +903,7 @@ export function ApiSettingsModal({
                 onChange={(e) =>
                   setConfig((prev) => ({ ...prev, apiBaseUrl: e.target.value }))
                 }
-                placeholder="留空默认请求当前站点 /api；或填 https://vinyl.exvita.com"
+                placeholder="留空默认请求当前站点 /api；或填 https://exvita.com/vinyl"
                 className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E5EA] bg-white text-xs text-[#111318] font-mono focus:outline-none focus:border-[#2557D6]"
               />
               <button
